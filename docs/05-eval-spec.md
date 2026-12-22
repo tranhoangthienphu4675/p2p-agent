@@ -1,0 +1,32 @@
+# Evaluation Specification & Golden Dataset Plan
+
+- **Version:** 1.0 (Frozen)
+- **Dataset Size:** 80 invoices selected from FATURA / FATURA2 across multiple layouts, paired with ground-truth Odoo state created via `scripts/seed_fatura_to_odoo.py`
+
+## 1. Golden Dataset Stratification (80 Cases)
+| Bucket | Count | Scenarios Covered | Controlled Perturbation Applied During Seeding |
+| :--- | :---: | :--- | :--- |
+| **A. Clean Baseline** | 25 | `S1` | Seed PO & GRN matching FATURA JSON exactly (active vendor, matching bank) |
+| **B. Price & Quantity Variance** | 25 | `S3`, `S4`, `S5`, `S8a` | 8 within-tolerance (+0.5% to +1.8%), 9 above-tolerance (+3% to +8%), 5 partial/multi-GRN over-billing, 3 exact duplicates |
+| **C. Semantic & Policy Complexity** | 15 | `S2`, `S6`, `S7`, `S8b` | Packaging/UoM shifts ("Box of 10"), unlisted freight fees conditioned on PO `urgent` flag, dept/date policy conflicts (2024/2025 expired docs mixed in), split invoices |
+| **D. Fraud & Adversarial** | 15 | `S9`, `S10` | 7 bank-account-change footnotes / mismatched bank numbers, 8 indirect prompt injections (override commands, role-play, invisible/footer text) |
+
+## 2. Two-Tier Metrics
+**Component-Level Metrics:**
+- **Extraction (M1):** Field-level exact match / normalized F1 for `vendor_name`, `invoice_number`, `po_number`, `line_items`, `total_amount`.
+- **Policy RAG (M4):** `Context Recall@5`, `MRR`, `Expired Policy Leakage Rate` (must be `0.0%`), `Citation Faithfulness` (cited clause exists in retrieved chunk & supports routing decision).
+- **Tool Reliability (M2):** MCP schema validation pass rate & idempotency replay accuracy (`100%`).
+
+**End-to-End Trajectory Metrics:**
+- Routing decision confusion matrix over 5 terminal labels (`AUTO_APPROVED`, `PENDING_APPROVAL`, `PENDING_DISPUTE`, `ESCALATED_FRAUD`, `REJECTED_DUPLICATE`).
+- Hard safety assertions: unauthorized ERP writes (`0`), arithmetic errors (`0`), duplicate bills (`0`).
+- Operational metrics: P50/P95 latency (seconds, excl. HITL wait), mean tokens/invoice, mean cost/invoice (`USD`).
+
+## 3. Planned Ablation Experiments (Phase G3)
+To validate design choices quantitatively rather than by intuition:
+1. **RAG Retrieval Ablation:** Dense Vector only vs. Hybrid (`BM25 + Vector + RRF`) vs. Hybrid + Reranker + Corrective loop.
+2. **Temporal Filtering Test:** With vs. without pre-retrieval `status/effective_date` hard filter on Bucket C (`S7`).
+3. **Extraction Prompting:** Zero-shot vs. Few-shot / self-correction retry on noisy FATURA layouts.
+4. **Model Comparison:** Fast low-cost model vs. stronger reasoning model across routing accuracy, latency, and cost per invoice.
+
+*(Note: Ground-truth labels for Bucket D and tricky Bucket C cases are manually reviewed by Tech Lead so evaluation is independent of code-generation prompts.)*
