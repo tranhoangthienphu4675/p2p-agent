@@ -1,0 +1,54 @@
+name: p2p-agent
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+      ODOO_DB_PASSWORD: ${ODOO_DB_PASSWORD:?set it in .env}
+      AGENT_DB_PASSWORD: ${AGENT_DB_PASSWORD:?set it in .env}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # -h forces TCP, which stays closed until the init scripts have finished.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  odoo:
+    image: odoo:18.0
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      HOST: db
+      USER: odoo
+      PASSWORD: ${ODOO_DB_PASSWORD:?set it in .env}
+    # -i installs only what is missing, so restarts are safe.
+    command:
+      - odoo
+      - --database=odoo_db
+      - --db-filter=^odoo_db$$
+      - --no-database-list
+      - --init=purchase,stock,account
+      - --without-demo=all
+    ports:
+      - "127.0.0.1:8069:8069"
+    volumes:
+      - odoo_data:/var/lib/odoo
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8069/web/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  odoo_data:

@@ -1,0 +1,48 @@
+[project]
+name = "p2p-agent"
+version = "0.1.0"
+description = "Enterprise P2P 3-way matching and policy agent"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi",
+    "langgraph",
+    "langgraph-checkpoint-postgres",
+    "mcp",
+    "pgvector",
+    "psycopg[binary]",
+    "pydantic",
+    "pyyaml",
+    "uvicorn",
+]
+
+[dependency-groups]
+dev = [
+    "mypy",
+    "pytest",
+    "ruff",
+    "types-pyyaml",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent", "src/api", "src/mcp_odoo_server"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["data"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+# Integration tests need the Docker stack; run them with `pytest tests/integration`.
+testpaths = ["tests/unit"]
