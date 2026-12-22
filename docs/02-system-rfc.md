@@ -1,28 +1,46 @@
 # System RFC: Architecture, Advanced RAG & Stateful Orchestration
 
-- **Version:** 1.1 (Frozen)
+- **Version:** 1.2 (Frozen)
+- **Changes in 1.2:** structured policy rules evaluated in code (Section 2.1); `VENDOR_NOT_FOUND` HITL reason.
 - **Changes in 1.1:** split safety checks from line matching, typed `hitl_reason`, pre-write guard, revised step limits.
 - **Databases:** Single PostgreSQL 16 container (`pgvector` enabled) with two logically isolated databases:
   - `odoo_db`: Owned exclusively by Odoo Community 18.0 (never queried directly by the AI Agent).
-  - `agent_db`: Owned by `p2p-agent` (`policy_chunks`, LangGraph checkpoint tables, `idempotency_records`, `approval_requests`, `audit_logs`).
+  - `agent_db`: Owned by `p2p-agent` (`policy_chunks`, `policy_rules`, LangGraph checkpoint tables, `idempotency_records`, `approval_requests`, `decision_records`, `audit_logs`).
 
 ## 1. Five-Module Architecture & Responsibility Matrix
 | Module | Code Path | Mode | Primary Responsibility |
 | :--- | :--- | :--- | :--- |
 | **M1. Extractor & Normalizer** | `src/agent/extractor.py` | Hybrid (AI + Pydantic) | Extract invoice JSON from image/PDF, detect risk notes in free text, map noisy line items & UoM to PO SKUs with confidence scores. Max 2 schema self-correction retries. |
 | **M2. Odoo & MCP Gateway** | `src/mcp_odoo_server/` | 100% Deterministic | Wrap Odoo XML-RPC behind 4 Read + 2 Write MCP tools with strict input schemas, idempotency checks, and retry/timeout handling. |
-| **M3. 3-Way Matching Engine** | `src/agent/matching.py` | 100% Deterministic | Reconcile `Invoice` vs. `PO` vs. summed `GRN(s)` using Python `Decimal` (`ROUND_HALF_UP`). Verify bank string, duplicate key, and split-invoice window. |
+| **M3. 3-Way Matching Engine** | `src/agent/matching.py` | 100% Deterministic | Reconcile `Invoice` vs. `PO` vs. summed `GRN(s)` using Python `Decimal` (`ROUND_HALF_UP`). Evaluate variances against structured policy rules. Verify bank string, duplicate key, and split-invoice window. |
 | **M4. Policy RAG Engine** | `src/agent/rag.py` | AI + Search | Structure-aware policy retrieval, hybrid ranking, temporal/department filtering, reranking, corrective query rewrite, and grounded clause citation. |
 | **M5. Orchestrator & HITL** | `src/agent/graph.py` | Hybrid (State Graph + AI) | Execute stateful transitions, checkpoint state to `agent_db`, pause on approval/dispute gates, draft HITL briefs, resume upon signed human decision. |
 
 ## 2. Advanced Policy RAG Pipeline (Core Deep-Dive)
+**Division of labor:** RAG finds and cites the clause that applies; code reads the numbers from `policy_rules` and compares them. No LLM output ever supplies a threshold, tier, or comparison result.
+
 1. **Ingestion & Chunking:** Parse Markdown/PDF policy docs by structural heading and Markdown table boundary (never split an approval matrix table mid-row). Store parent-section reference for context expansion.
 2. **Required Metadata Schema per Chunk:** `doc_id`, `clause_id`, `version`, `effective_from`, `effective_to`, `status` (`ACTIVE` | `EXPIRED`), `department` (`ALL` | `PROD` | `IT` | `FIN`), `policy_type` (`TOLERANCE` | `APPROVAL_MATRIX` | `SURCHARGE` | `FRAUD`).
 3. **Pre-Retrieval Hard Filter:** Always filter `status = 'ACTIVE'` AND `effective_from <= invoice_date <= effective_to` AND `department IN ('ALL', po.department)` BEFORE scoring.
 4. **Hybrid Retrieval + Fusion:** Execute parallel Dense Vector search (`pgvector` cosine) and Sparse Lexical search (`PostgreSQL tsvector` / BM25), fuse top-20 candidates via Reciprocal Rank Fusion (`RRF`, `k = 60`).
 5. **Reranking:** Re-score fused candidates using a lightweight cross-encoder/API reranker; retain top-5 chunks (`Context@5`).
-6. **Corrective RAG Loop (Max 2 Attempts):** If top rerank score falls below threshold or the returned clause lacks an explicit decision rule for the discrepancy type, rewrite query (e.g., expanding PO category + dollar tier) and re-run once. If still insufficient, fail safe to `PENDING_APPROVAL` with `INSUFFICIENT_POLICY_EVIDENCE`.
+6. **Corrective RAG Loop (Max 2 Attempts):** Retrieval runs once per required `policy_type`. If the top rerank score falls below threshold or a governing clause (Section 2.1) is missing from `Context@5`, rewrite the query (e.g., expanding PO category + dollar tier) and re-run once for all missing types, with a single LLM rewrite call per invoice. If still insufficient, fail safe to `PENDING_APPROVAL` with `INSUFFICIENT_POLICY_EVIDENCE`.
 7. **Citation Contract:** Output must include verbatim `doc_id` + `clause_id` + short supporting excerpt; grounding check verifies every cited `clause_id` actually appeared in the retrieved context.
+
+### 2.1 Structured Policy Rules
+- **Source:** Each decision clause in `data/policies/` carries a human-written YAML rule block next to its text. Ingestion stores it in `agent_db.policy_rules`, and fails if a number in the rule does not appear in the clause text.
+- **Governing rule:** For each required rule type, code applies the same hard filter as step 3 and prefers a department-specific rule over `ALL`. Exactly one rule must remain; zero or several -> `INSUFFICIENT_POLICY_EVIDENCE`.
+- **Evidence check:** The governing rule's `clause_id` must appear in `Context@5`. This prevents auto-approval on a general rule when retrieval missed a stricter department addendum.
+- **Evaluation** (`evaluate_policy` in `src/agent/matching.py`, pure function, inclusive limits):
+
+| Rule type | Passes when |
+| :--- | :--- |
+| `TOLERANCE` | **Every** line has unit price variance <= `max_pct` **and** the sum of absolute line variances <= `max_abs`. Lines never offset each other; price decreases count the same as increases. |
+| `SURCHARGE` | Surcharge type matches, amount <= `max_amount`, and the PO is urgent if `requires_urgent`. Surcharges are excluded from the price variance. |
+| `APPROVAL_MATRIX` | Not a pass/fail rule: selects `required_role` by invoice total, with tiers as `min_amount <= total < max_amount`. No matching tier -> `INSUFFICIENT_POLICY_EVIDENCE`. |
+
+- All applicable rules must pass for `AUTO_APPROVED`; otherwise `VARIANCE_APPROVAL`. A suspected split invoice always needs human approval.
+- Compare with unrounded `Decimal` values (`abs(inv - po) * 100 <= max_pct * po`); round only for display. A PO unit price of zero never passes.
 
 ## 3. State Graph & HITL Transitions
 Execution flows strictly as deterministic edges with bounded LLM nodes:
@@ -31,16 +49,16 @@ Execution flows strictly as deterministic edges with bounded LLM nodes:
 3. `PRE_MATCH_SAFETY_CHECK` -> Header-level checks in pure Python (`src/agent/matching.py`), before any line normalization. Run **all** checks first, then branch on the highest-priority hit:
    1. Bank account mismatch, bank-change note detected, or invoice vendor differs from PO vendor -> `HOLD_FRAUD` (`ESCALATED_FRAUD`).
    2. Normalized `invoice_ref` already billed for this vendor, on any PO -> `END_DUPLICATE` (`REJECTED_DUPLICATE`).
-   3. PO missing or vendor inactive -> `HITL_PAUSE` (`MISSING_PO` | `VENDOR_INACTIVE`).
+   3. Vendor not found, vendor inactive, or PO missing (first match in this order) -> `HITL_PAUSE` (`VENDOR_NOT_FOUND` | `VENDOR_INACTIVE` | `MISSING_PO`). With no vendor record, only the bank-change note check can run, so `safety_checks_passed` stays `False`.
    - No hit -> set `safety_checks_passed = True`. If the invoice shows no bank account, record `bank_check = NOT_PRESENT` in the audit log and continue.
 4. `NORMALIZE_LINES` -> Semantic mapping & UoM conversion against PO lines. If line mapping confidence < `0.85` -> `HITL_PAUSE` (`LINE_MAPPING_CONFIRM`).
 5. `DETERMINISTIC_MATCH` -> Pure Python `Decimal` matching of lines and totals, evaluated in this order; sets `match_completed = True`:
    - Quantity billed > sum(done GRNs) -> `HOLD_DISPUTE` (`PENDING_DISPUTE`).
    - Variance/surcharge/split flag -> `POLICY_RAG`.
    - Exact match (variance == 0, no extra fee) -> `WRITE_DRAFT_BILL` (`AUTO_APPROVED`).
-6. `POLICY_RAG` -> Retrieve active rules & approval tier.
-   - Policy explicitly permits auto-approval -> `WRITE_DRAFT_BILL` (`AUTO_APPROVED`).
-   - Policy requires human sign-off -> `HITL_PAUSE` (`VARIANCE_APPROVAL`).
+6. `POLICY_RAG` -> Retrieve governing clauses, then call `evaluate_policy` (Section 2.1).
+   - All applicable rules pass -> `WRITE_DRAFT_BILL` (`AUTO_APPROVED`).
+   - Any rule fails, or split flag set -> `HITL_PAUSE` (`VARIANCE_APPROVAL`).
    - Evidence insufficient -> `HITL_PAUSE` (`INSUFFICIENT_POLICY_EVIDENCE`).
 7. `HITL_PAUSE` -> Decision label `PENDING_APPROVAL`. Persist checkpoint (`thread_id`) + write one `approval_requests` row carrying `hitl_reason` + output 1-page Approval Brief. Wait for `POST /approvals/{thread_id}` (`APPROVE` | `REJECT` | `REQUEST_INFO`).
 8. `RESUME_AFTER_HITL` -> Validate approver role, then route by `hitl_reason` (Section 3.1).
@@ -52,11 +70,12 @@ Execution flows strictly as deterministic edges with bounded LLM nodes:
 | :--- | :--- | :--- | :---: |
 | `LINE_MAPPING_CONFIRM` | Confirm or correct SKU/UoM mapping (existing PO lines only) | `DETERMINISTIC_MATCH` | No |
 | `MISSING_PO` | Supply the PO number | `FETCH_ERP_CONTEXT` | No |
+| `VENDOR_NOT_FOUND` | Create or link the vendor in Odoo, then confirm | `FETCH_ERP_CONTEXT` | No |
 | `VENDOR_INACTIVE` | Reactivate the vendor in Odoo, then confirm | `FETCH_ERP_CONTEXT` | No |
 | `VARIANCE_APPROVAL` | Approve with the role required by policy | `WRITE_DRAFT_BILL` | **Yes** |
 | `INSUFFICIENT_POLICY_EVIDENCE` | Approve with the highest approval role | `WRITE_DRAFT_BILL` | **Yes** |
 
-- `REJECT` -> `HOLD_DISPUTE`, except `MISSING_PO` and `VENDOR_INACTIVE`, which go to `AUDIT_FINALIZE` with no Odoo write.
+- `REJECT` -> `HOLD_DISPUTE`, except `MISSING_PO`, `VENDOR_NOT_FOUND`, and `VENDOR_INACTIVE`, which go to `AUDIT_FINALIZE` with no Odoo write.
 - Resuming at `FETCH_ERP_CONTEXT` clears both `safety_checks_passed` and `match_completed`; resuming at `DETERMINISTIC_MATCH` clears `match_completed`.
 
 ### 3.2 Pre-Write Guard

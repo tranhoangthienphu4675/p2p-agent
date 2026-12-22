@@ -1,6 +1,7 @@
 # Interface Contracts, Odoo Mapping & MCP Tool Specification
 
-- **Version:** 1.1 (Frozen)
+- **Version:** 1.2 (Frozen)
+- **Changes in 1.2:** `policy_rules` table and rule parameter schemas; `rule_ids` on `decision_records`.
 - **Changes in 1.1:** write authorization via `thread_id`/`approval_id`, vendor-wide duplicate lookup, `LINE_MISMATCH`, `decision_records` table.
 - **Protocol:** MCP Python SDK (stdio or streamable HTTP) between Agent and `mcp_odoo_server`
 - **Rule:** Monetary fields in Pydantic/JSON transport strictly as decimal strings (e.g., `"1050.00"`), parsed internally as `Decimal`. Never use IEEE-754 `float`.
@@ -45,5 +46,16 @@ Otherwise it returns `POLICY_GATE_DENIED`. `payload_hash` is the SHA-256 of cano
 2. `idempotency_records` (`idempotency_key PK`, `action_type`, `erp_record_id`, `payload_hash`, `created_at`)
 3. `approval_requests` (`approval_id PK`, `thread_id` indexed, `hitl_reason`, `payload_hash` (null for reasons that do not authorize a write), `invoice_ref`, `po_number` (nullable), `required_role`, `status`, `brief_json`, `decision`, `decided_by`, `decided_at`). One thread may have several rows over time, but at most one pending.
 4. `audit_logs` (`event_id`, `thread_id`, `step_name`, `actor`, `input_digest`, `output_json`, `tokens_in`, `tokens_out`, `latency_ms`, `created_at` — append-only)
-5. `decision_records` (`decision_id PK`, `thread_id`, `verdict`, `payload_hash`, `created_at`) — written by the graph only after both check gates complete.
-6. LangGraph checkpoint tables (managed by `langgraph-checkpoint-postgres`).
+5. `decision_records` (`decision_id PK`, `thread_id`, `verdict`, `rule_ids`, `payload_hash`, `created_at`) — written by the graph only after both check gates complete.
+6. `policy_rules` (`rule_id PK`, `doc_id`, `clause_id`, `version`, `rule_type`, `department`, `effective_from`, `effective_to`, `status`, `params JSONB`) — written only by policy ingestion, read-only at runtime.
+7. LangGraph checkpoint tables (managed by `langgraph-checkpoint-postgres`).
+
+### `policy_rules.params` by `rule_type`
+All numbers are decimal strings. Each shape is validated by a Pydantic model; unknown fields are rejected.
+| `rule_type` | `params` |
+| :--- | :--- |
+| `TOLERANCE` | `{"max_pct": "2.00", "max_abs": "50.00"}` |
+| `APPROVAL_MATRIX` | `{"tiers": [{"min_amount": "0.00", "max_amount": "5000.00", "required_role": "MANAGER"}, {"min_amount": "5000.00", "max_amount": null, "required_role": "DIRECTOR"}]}` |
+| `SURCHARGE` | `{"surcharge_type": "FREIGHT", "requires_urgent": true, "max_amount": "100.00"}` |
+
+Values above are examples; real values come from `data/policies/`. `FRAUD` clauses have no rule row because fraud signals always escalate.

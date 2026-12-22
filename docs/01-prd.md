@@ -1,6 +1,7 @@
 # PRD: Enterprise P2P 3-Way Matching & Policy Agent
 
-- **Version:** 1.0 (Frozen — G0 Sign-Off)
+- **Version:** 1.1 (Frozen — G0 Sign-Off)
+- **Changes in 1.1:** S3/S4 boundary made exhaustive; thresholds come from policy rules.
 - **Status:** Ready for Phase G1
 - **Core ERP:** Odoo Community Edition 18.0 (Docker, XML-RPC API)
 - **Primary Datasets:** FATURA / FATURA2 (invoices) + Public Procurement Policies (adapted from Stanford Admin Guide Ch. 5.1.1 & Open University policy formats)
@@ -35,7 +36,7 @@ In B2B purchasing, Accounts Payable (AP) validates incoming vendor invoices **af
 | **S1** | Clean 3-way match (active vendor, matching bank) | `AUTO_APPROVED` | `create_draft_vendor_bill` (`draft`) |
 | **S2** | Packaging/UoM mismatch ("Box of 10" vs. "Each") | `AUTO_APPROVED` or routed by true normalized price | Normalize qty/unit price before matching |
 | **S3** | Price variance within active tolerance (e.g., <= 2% and <= $50) | `AUTO_APPROVED` | `create_draft_vendor_bill` + cited clause |
-| **S4** | Price variance above auto-approve tolerance (e.g., +2% to +5%) | `PENDING_APPROVAL` | Pause checkpoint; write draft bill only after human `APPROVE` |
+| **S4** | Price variance above auto-approve tolerance on either limit (e.g., > 2% or > $50), with no upper bound | `PENDING_APPROVAL` | Pause checkpoint; write draft bill only after human `APPROVE` |
 | **S5** | Quantity over-billing / partial GRN (multi-GRN sum < billed qty) | `PENDING_DISPUTE` | `place_payment_hold` (`QTY_OVERBILLING`) |
 | **S6** | Unlisted surcharge (e.g., freight fee) governed by conditional policy | Conditional (`AUTO_APPROVED` or `PENDING_APPROVAL`) | Route strictly using PO urgency metadata + cited clause |
 | **S7** | Conflicting policy versions (active 2026 vs. expired 2024/2025) & dept addendum | Match active dept rule only | Zero citation leakage from expired policies |
