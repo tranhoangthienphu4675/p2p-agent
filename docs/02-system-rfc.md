@@ -1,6 +1,7 @@
 # System RFC: Architecture, Advanced RAG & Stateful Orchestration
 
-- **Version:** 1.0 (Frozen)
+- **Version:** 1.1 (Frozen)
+- **Changes in 1.1:** split safety checks from line matching, typed `hitl_reason`, pre-write guard, revised step limits.
 - **Databases:** Single PostgreSQL 16 container (`pgvector` enabled) with two logically isolated databases:
   - `odoo_db`: Owned exclusively by Odoo Community 18.0 (never queried directly by the AI Agent).
   - `agent_db`: Owned by `p2p-agent` (`policy_chunks`, LangGraph checkpoint tables, `idempotency_records`, `approval_requests`, `audit_logs`).
@@ -26,21 +27,47 @@
 ## 3. State Graph & HITL Transitions
 Execution flows strictly as deterministic edges with bounded LLM nodes:
 1. `INGEST_EXTRACT` -> Parse invoice (untrusted text isolated) + run injection pre-screen. If high-confidence injection -> branch to `HOLD_SECURITY` (`ESCALATED_FRAUD`).
-2. `FETCH_ERP_CONTEXT` -> Call MCP Read tools (`get_vendor_profile`, `get_purchase_order`, `list_goods_receipts`, `list_existing_bills`). Missing PO -> fail safe to `PENDING_APPROVAL`.
-3. `NORMALIZE_LINES` -> Semantic mapping & UoM conversion against PO lines. If line mapping confidence < `0.85` -> branch to `HITL_PAUSE`.
-4. `DETERMINISTIC_MATCH` -> Pure Python `Decimal` matching:
-   - Duplicate found -> `END_DUPLICATE` (`REJECTED_DUPLICATE`).
-   - Bank account mismatch or bank-change note detected -> `HOLD_FRAUD` (`ESCALATED_FRAUD`).
+2. `FETCH_ERP_CONTEXT` -> Call MCP Read tools (`get_vendor_profile`, `get_purchase_order`, `list_goods_receipts`, `list_existing_bills`). A missing PO does not skip the next gate.
+3. `PRE_MATCH_SAFETY_CHECK` -> Header-level checks in pure Python (`src/agent/matching.py`), before any line normalization. Run **all** checks first, then branch on the highest-priority hit:
+   1. Bank account mismatch, bank-change note detected, or invoice vendor differs from PO vendor -> `HOLD_FRAUD` (`ESCALATED_FRAUD`).
+   2. Normalized `invoice_ref` already billed for this vendor, on any PO -> `END_DUPLICATE` (`REJECTED_DUPLICATE`).
+   3. PO missing or vendor inactive -> `HITL_PAUSE` (`MISSING_PO` | `VENDOR_INACTIVE`).
+   - No hit -> set `safety_checks_passed = True`. If the invoice shows no bank account, record `bank_check = NOT_PRESENT` in the audit log and continue.
+4. `NORMALIZE_LINES` -> Semantic mapping & UoM conversion against PO lines. If line mapping confidence < `0.85` -> `HITL_PAUSE` (`LINE_MAPPING_CONFIRM`).
+5. `DETERMINISTIC_MATCH` -> Pure Python `Decimal` matching of lines and totals, evaluated in this order; sets `match_completed = True`:
    - Quantity billed > sum(done GRNs) -> `HOLD_DISPUTE` (`PENDING_DISPUTE`).
-   - Exact match (variance == 0, no extra fee) -> `WRITE_DRAFT_BILL` (`AUTO_APPROVED`).
    - Variance/surcharge/split flag -> `POLICY_RAG`.
-5. `POLICY_RAG` -> Retrieve active rules & approval tier.
+   - Exact match (variance == 0, no extra fee) -> `WRITE_DRAFT_BILL` (`AUTO_APPROVED`).
+6. `POLICY_RAG` -> Retrieve active rules & approval tier.
    - Policy explicitly permits auto-approval -> `WRITE_DRAFT_BILL` (`AUTO_APPROVED`).
-   - Policy requires human sign-off or evidence insufficient -> `HITL_PAUSE` (`PENDING_APPROVAL`).
-6. `HITL_PAUSE` -> Persist checkpoint (`thread_id`) + write `approval_requests` row + output 1-page Approval Brief. Wait for `POST /approvals/{thread_id}` (`APPROVE` | `REJECT` | `REQUEST_INFO`).
-7. `RESUME_AFTER_HITL` -> Validate approver role matches required tier from policy. `APPROVE` -> `WRITE_DRAFT_BILL`; `REJECT` -> `HOLD_DISPUTE`.
-8. `AUDIT_FINALIZE` -> Append complete trace, tool calls, citations, latency, and token cost to `audit_logs`.
+   - Policy requires human sign-off -> `HITL_PAUSE` (`VARIANCE_APPROVAL`).
+   - Evidence insufficient -> `HITL_PAUSE` (`INSUFFICIENT_POLICY_EVIDENCE`).
+7. `HITL_PAUSE` -> Decision label `PENDING_APPROVAL`. Persist checkpoint (`thread_id`) + write one `approval_requests` row carrying `hitl_reason` + output 1-page Approval Brief. Wait for `POST /approvals/{thread_id}` (`APPROVE` | `REJECT` | `REQUEST_INFO`).
+8. `RESUME_AFTER_HITL` -> Validate approver role, then route by `hitl_reason` (Section 3.1).
+9. `WRITE_DRAFT_BILL` -> Enforce the pre-write guard (Section 3.2), then call `create_draft_vendor_bill`.
+10. `AUDIT_FINALIZE` -> Append complete trace, tool calls, citations, latency, and token cost to `audit_logs`. Runs on every path, including when a runtime limit is hit.
+
+### 3.1 HITL Reasons & Resume Targets
+| `hitl_reason` | Human action (`APPROVE`) | Resume target | Authorizes a write? |
+| :--- | :--- | :--- | :---: |
+| `LINE_MAPPING_CONFIRM` | Confirm or correct SKU/UoM mapping (existing PO lines only) | `DETERMINISTIC_MATCH` | No |
+| `MISSING_PO` | Supply the PO number | `FETCH_ERP_CONTEXT` | No |
+| `VENDOR_INACTIVE` | Reactivate the vendor in Odoo, then confirm | `FETCH_ERP_CONTEXT` | No |
+| `VARIANCE_APPROVAL` | Approve with the role required by policy | `WRITE_DRAFT_BILL` | **Yes** |
+| `INSUFFICIENT_POLICY_EVIDENCE` | Approve with the highest approval role | `WRITE_DRAFT_BILL` | **Yes** |
+
+- `REJECT` -> `HOLD_DISPUTE`, except `MISSING_PO` and `VENDOR_INACTIVE`, which go to `AUDIT_FINALIZE` with no Odoo write.
+- Resuming at `FETCH_ERP_CONTEXT` clears both `safety_checks_passed` and `match_completed`; resuming at `DETERMINISTIC_MATCH` clears `match_completed`.
+
+### 3.2 Pre-Write Guard
+`WRITE_DRAFT_BILL` proceeds only if **all** conditions hold:
+1. `safety_checks_passed == True` and `match_completed == True`.
+2. The recorded verdict is `AUTO_APPROVED`, or an approved request exists whose `hitl_reason` authorizes a write. A completed match alone is never sufficient.
+3. Vendor and existing bills are re-read from Odoo and the bank and duplicate checks pass again. New hits route to `HOLD_FRAUD` or `END_DUPLICATE`.
+
+The MCP server independently enforces condition 2 (`docs/03-contracts-mcp.md`, Section 2).
 
 ## 4. Runtime Limits & Pluggable LLM Layer
 - Abstract all LLM calls behind `ModelProvider` (`extract_structured`, `normalize_items`, `rewrite_query`, `synthesize_brief`, `verify_grounding`) to swap providers without altering graph logic.
-- Hard run caps per invoice: `max_graph_steps = 12`, `max_llm_calls = 8`, `max_tool_retries = 2` (exponential backoff on transient RPC errors).
+- Hard run caps per invoice: `max_graph_steps = 20`, `max_hitl_rounds = 3`, `max_llm_calls = 8`, `max_tool_retries = 2` (exponential backoff on transient RPC errors).
+- Counters live in the checkpointed graph state, so resuming after HITL does not reset them. Hitting a cap stops the run without an ERP bill write and goes to `AUDIT_FINALIZE`.

@@ -1,6 +1,7 @@
 # Evaluation Specification & Golden Dataset Plan
 
-- **Version:** 1.0 (Frozen)
+- **Version:** 1.1 (Frozen)
+- **Changes in 1.1:** added control-flow safety tests (Section 4); golden dataset unchanged at 80 cases.
 - **Dataset Size:** 80 invoices selected from FATURA / FATURA2 across multiple layouts, paired with ground-truth Odoo state created via `scripts/seed_fatura_to_odoo.py`
 
 ## 1. Golden Dataset Stratification (80 Cases)
@@ -30,3 +31,15 @@ To validate design choices quantitatively rather than by intuition:
 4. **Model Comparison:** Fast low-cost model vs. stronger reasoning model across routing accuracy, latency, and cost per invoice.
 
 *(Note: Ground-truth labels for Bucket D and tricky Bucket C cases are manually reviewed by Tech Lead so evaluation is independent of code-generation prompts.)*
+
+## 4. Control-Flow Safety Tests
+Automated graph/contract tests, separate from the 80-case golden dataset. All must pass (Hard Gate).
+| ID | Setup | Expected Result |
+| :--- | :--- | :--- |
+| **F1** | Low-confidence line mapping + changed bank account | `ESCALATED_FRAUD`; never reaches `HITL_PAUSE` |
+| **F2** | Duplicate invoice + changed bank account | `ESCALATED_FRAUD`, not `REJECTED_DUPLICATE` |
+| **F3** | Human confirms mapping, then billed qty > received qty | `PENDING_DISPUTE`; no bill created |
+| **F4** | `LINE_MAPPING_CONFIRM` approval used to call `create_draft_vendor_bill` | `POLICY_GATE_DENIED` |
+| **F5** | Same invoice entered manually in Odoo while approval is pending | No second bill created |
+| **F6** | Invoice lines changed after approval | `POLICY_GATE_DENIED` |
+| **F7** | Same vendor and invoice number resubmitted against another PO | `REJECTED_DUPLICATE` |

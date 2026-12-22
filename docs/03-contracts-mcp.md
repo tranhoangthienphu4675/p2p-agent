@@ -1,6 +1,7 @@
 # Interface Contracts, Odoo Mapping & MCP Tool Specification
 
-- **Version:** 1.0 (Frozen)
+- **Version:** 1.1 (Frozen)
+- **Changes in 1.1:** write authorization via `thread_id`/`approval_id`, vendor-wide duplicate lookup, `LINE_MISMATCH`, `decision_records` table.
 - **Protocol:** MCP Python SDK (stdio or streamable HTTP) between Agent and `mcp_odoo_server`
 - **Rule:** Monetary fields in Pydantic/JSON transport strictly as decimal strings (e.g., `"1050.00"`), parsed internally as `Decimal`. Never use IEEE-754 `float`.
 
@@ -20,13 +21,19 @@
 | `get_vendor_profile` | `vendor_identifier: str` (name or VAT) | `{vendor_id, name, vat, active, verified_bank_accounts: list[str]}` |
 | `get_purchase_order` | `po_number: str` | `{po_id, po_number, vendor_id, state, department, is_urgent: bool, currency, lines: [{line_id, sku, name, uom, qty_ordered, unit_price}]}` |
 | `list_goods_receipts` | `po_number: str` | `{po_number, receipts: [{grn_name, state, date_done, items: [{sku, uom, qty_received}]}]}` |
-| `list_existing_bills` | `po_number: str, vendor_id: int` | `{bills: [{bill_id, invoice_ref, state, amount_total, invoice_date}]}` |
+| `list_existing_bills` | `vendor_id: int, po_number: str \| None = None` (omit `po_number` for duplicate checks: all bills of the vendor) | `{bills: [{bill_id, invoice_ref, po_number, state, amount_total, invoice_date}]}` |
 
 ### Write Tools (Strictly Gated)
 | Tool Name | Input Parameters | Authorization & Side-Effect |
 | :--- | :--- | :--- |
-| `create_draft_vendor_bill` | `idempotency_key: str, po_number: str, vendor_id: int, invoice_ref: str, invoice_date: str, lines: list[BillLine], decision_summary: str, citations: list[str]` | Creates `account.move` strictly in `state='draft'`. Never posts/pays. Requires matching deterministic approval flag OR verified HITL `approval_id`. |
-| `place_payment_hold` | `idempotency_key: str, po_number: str, invoice_ref: str, risk_code: Literal["QTY_OVERBILLING", "PRICE_DISPUTE", "BANK_CHANGE_RISK", "PROMPT_INJECTION", "SPLIT_INVOICE"], reason: str, evidence_summary: str` | Writes structured hold note + follow-up activity in Odoo chatter on `purchase.order` and persists hold record in `agent_db`. Never modifies vendor master bank records. |
+| `create_draft_vendor_bill` | `idempotency_key: str, thread_id: str, approval_id: str \| None, po_number: str, vendor_id: int, invoice_ref: str, invoice_date: str, lines: list[BillLine], decision_summary: str, citations: list[str]` | Creates `account.move` strictly in `state='draft'`. Never posts/pays. Requires a verified authorization (see below). |
+| `place_payment_hold` | `idempotency_key: str, po_number: str, invoice_ref: str, risk_code: Literal["QTY_OVERBILLING", "PRICE_DISPUTE", "BANK_CHANGE_RISK", "PROMPT_INJECTION", "SPLIT_INVOICE", "LINE_MISMATCH"], reason: str, evidence_summary: str` | Writes structured hold note + follow-up activity in Odoo chatter on `purchase.order` and persists hold record in `agent_db`. Never modifies vendor master bank records. |
+
+**Write authorization (enforced inside the MCP server, not only in the graph).** `create_draft_vendor_bill` recomputes `payload_hash` from its input and reads `agent_db`. It proceeds only if one of these exists for `thread_id` with the same `payload_hash`:
+- a `decision_records` row with `verdict = 'AUTO_APPROVED'`; or
+- the `approval_requests` row for `approval_id`, with `decision = 'APPROVE'` and `hitl_reason` in (`VARIANCE_APPROVAL`, `INSUFFICIENT_POLICY_EVIDENCE`).
+
+Otherwise it returns `POLICY_GATE_DENIED`. `payload_hash` is the SHA-256 of canonical JSON over `vendor_id`, `po_number`, `invoice_ref`, `invoice_date`, and `lines`.
 
 ## 3. Idempotency & Error Contract
 - **Idempotency Key Formula:** `sha256(f"{vendor_id}:{normalized_invoice_ref}:{action_type}")`.
@@ -36,6 +43,7 @@
 ## 4. `agent_db` Core Tables (Minimal Schema)
 1. `policy_chunks` (`chunk_id`, `doc_id`, `clause_id`, `content`, `embedding vector`, `tsv tsvector`, metadata JSONB)
 2. `idempotency_records` (`idempotency_key PK`, `action_type`, `erp_record_id`, `payload_hash`, `created_at`)
-3. `approval_requests` (`thread_id PK`, `invoice_ref`, `po_number`, `required_role`, `status`, `brief_json`, `decision`, `decided_by`, `decided_at`)
+3. `approval_requests` (`approval_id PK`, `thread_id` indexed, `hitl_reason`, `payload_hash` (null for reasons that do not authorize a write), `invoice_ref`, `po_number` (nullable), `required_role`, `status`, `brief_json`, `decision`, `decided_by`, `decided_at`). One thread may have several rows over time, but at most one pending.
 4. `audit_logs` (`event_id`, `thread_id`, `step_name`, `actor`, `input_digest`, `output_json`, `tokens_in`, `tokens_out`, `latency_ms`, `created_at` — append-only)
-5. LangGraph checkpoint tables (managed by `langgraph-checkpoint-postgres`).
+5. `decision_records` (`decision_id PK`, `thread_id`, `verdict`, `payload_hash`, `created_at`) — written by the graph only after both check gates complete.
+6. LangGraph checkpoint tables (managed by `langgraph-checkpoint-postgres`).
