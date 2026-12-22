@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets & local config
+.env
+*.local
+
+# Large raw datasets & Docker volumes
+data/fatura/*
+!data/fatura/.gitkeep
+pgdata/
+odoo_data/
+
+# IDE & OS
+.DS_Store
+Thumbs.db
