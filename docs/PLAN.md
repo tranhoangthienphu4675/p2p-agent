@@ -50,12 +50,13 @@
 ### PR 2: Docker Compose (Odoo 18.0 + PostgreSQL 16 `pgvector`) & `agent_db` Schema
 - [x] Write `docker-compose.yml` running `odoo:18.0` and `pgvector/pgvector:pg16` with isolated volumes and healthchecks.
 - [x] Write Postgres init script creating two logically isolated databases: `odoo_db` and `agent_db` (with `CREATE EXTENSION vector;`).
-- [x] Write SQL migration (`scripts/init_agent_db.sql`) for all `agent_db` tables per `docs/03-contracts-mcp.md` v1.3:
+- [x] Write SQL migration (`scripts/init_agent_db.sql`) for all `agent_db` tables per `docs/03-contracts-mcp.md` v1.4:
   - `policy_chunks` (with `tsvector` index; the `vector` index waits for the embedding model choice in PR 6)
   - `policy_rules` (read-only at runtime)
   - `idempotency_records`
   - `approval_requests` (`PENDING | INFO_REQUESTED | DECIDED`, `info_notes JSONB`, partial unique index: at most 1 non-`DECIDED` row per `thread_id`)
   - `decision_records` (`rule_ids`, `payload_hash`)
+  - `payment_holds` (hold details, one row per hold idempotency key)
   - `audit_logs` (append-only)
 - [x] Boot stack via `docker compose up -d`, initialize Odoo at `http://localhost:8069`, install **Purchase**, **Inventory**, and **Invoicing** apps, and verify XML-RPC auth from Python.
 
@@ -78,7 +79,7 @@
   - `list_existing_bills` (supporting `po_number=None` for vendor-wide duplicate & split checks)
 - [ ] Implement 2 strictly gated Write tools:
   - `create_draft_vendor_bill`: recompute canonical `payload_hash`, verify `decision_records` (`AUTO_APPROVED`) or `approval_requests` (`APPROVE` + write-authorizing `hitl_reason`) in `agent_db`, enforce `idempotency_records`, create Odoo `account.move` strictly in `state='draft'`.
-  - `place_payment_hold`: enforce `idempotency_records`, post chatter `mail.message` + `mail.activity` on `purchase.order` when PO exists, and persist hold record in `agent_db`.
+  - `place_payment_hold`: enforce `idempotency_records`, post chatter `mail.message` + `mail.activity` on `purchase.order` when PO exists, and persist hold record in `agent_db.payment_holds`.
 - [ ] Implement all 7 standard error codes (`VENDOR_NOT_FOUND`, `PO_NOT_FOUND`, `INVALID_AMOUNT_FORMAT`, `IDEMPOTENCY_CONFLICT`, `POLICY_GATE_DENIED`, `ODOO_RPC_TIMEOUT`, `ODOO_RPC_ERROR`).
 - [ ] Write unit + live integration tests (`tests/unit/test_mcp_contracts.py`, `tests/integration/test_odoo_mcp.py`), explicitly passing **F4** (non-write HITL approval rejected), **F6** (modified lines rejected via `payload_hash`), and concurrent idempotency replay (`replayed=true`).
 

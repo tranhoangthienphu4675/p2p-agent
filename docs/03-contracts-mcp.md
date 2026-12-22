@@ -1,7 +1,7 @@
 # Interface Contracts, Odoo Mapping & MCP Tool Specification
 
 - **Version:** 1.4 (Frozen)
-- **Changes in 1.4:** `place_payment_hold` works without a PO or a resolved vendor (`po_number` optional, `vendor_key` in the idempotency key).
+- **Changes in 1.4:** `place_payment_hold` works without a PO or a resolved vendor (`po_number` optional, `vendor_key` in the idempotency key); hold details stored in the new `payment_holds` table.
 - **Changes in 1.3:** `SPLIT` rule type; `approval_requests` status values and `info_notes`.
 - **Changes in 1.2:** `policy_rules` table and rule parameter schemas; `rule_ids` on `decision_records`.
 - **Changes in 1.1:** write authorization via `thread_id`/`approval_id`, vendor-wide duplicate lookup, `LINE_MISMATCH`, `decision_records` table.
@@ -30,7 +30,7 @@
 | Tool Name | Input Parameters | Authorization & Side-Effect |
 | :--- | :--- | :--- |
 | `create_draft_vendor_bill` | `idempotency_key: str, thread_id: str, approval_id: str \| None, po_number: str, vendor_id: int, invoice_ref: str, invoice_date: str, lines: list[BillLine], decision_summary: str, citations: list[str]` | Creates `account.move` strictly in `state='draft'`. Never posts/pays. Requires a verified authorization (see below). |
-| `place_payment_hold` | `idempotency_key: str, invoice_ref: str, risk_code: Literal["QTY_OVERBILLING", "PRICE_DISPUTE", "BANK_CHANGE_RISK", "PROMPT_INJECTION", "SPLIT_INVOICE", "LINE_MISMATCH"], reason: str, evidence_summary: str, po_number: str \| None = None` | Persists hold record in `agent_db` and, when `po_number` is given, writes structured hold note + follow-up activity in Odoo chatter on `purchase.order`. Omit `po_number` when the invoice has none or it does not exist in Odoo. Never modifies vendor master bank records. |
+| `place_payment_hold` | `idempotency_key: str, invoice_ref: str, risk_code: Literal["QTY_OVERBILLING", "PRICE_DISPUTE", "BANK_CHANGE_RISK", "PROMPT_INJECTION", "SPLIT_INVOICE", "LINE_MISMATCH"], reason: str, evidence_summary: str, po_number: str \| None = None` | Persists hold record in `agent_db.payment_holds` and, when `po_number` is given, writes structured hold note + follow-up activity in Odoo chatter on `purchase.order`. Omit `po_number` when the invoice has none or it does not exist in Odoo. Never modifies vendor master bank records. |
 
 **Write authorization (enforced inside the MCP server, not only in the graph).** `create_draft_vendor_bill` recomputes `payload_hash` from its input and reads `agent_db`. It proceeds only if one of these exists for `thread_id` with the same `payload_hash`:
 - a `decision_records` row with `verdict = 'AUTO_APPROVED'`; or
@@ -50,7 +50,8 @@ Otherwise it returns `POLICY_GATE_DENIED`. `payload_hash` is the SHA-256 of cano
 4. `audit_logs` (`event_id`, `thread_id`, `step_name`, `actor`, `input_digest`, `output_json`, `tokens_in`, `tokens_out`, `latency_ms`, `created_at` — append-only)
 5. `decision_records` (`decision_id PK`, `thread_id`, `verdict`, `rule_ids`, `payload_hash`, `created_at`) — written by the graph only after both check gates complete.
 6. `policy_rules` (`rule_id PK`, `doc_id`, `clause_id`, `version`, `rule_type`, `department`, `effective_from`, `effective_to`, `status`, `params JSONB`) — written only by policy ingestion, read-only at runtime.
-7. LangGraph checkpoint tables (managed by `langgraph-checkpoint-postgres`).
+7. `payment_holds` (`idempotency_key PK` referencing `idempotency_records`, `po_number` (nullable), `invoice_ref`, `risk_code`, `reason`, `evidence_summary`, `created_at`) — written only by `place_payment_hold`, in the same transaction as its idempotency record.
+8. LangGraph checkpoint tables (managed by `langgraph-checkpoint-postgres`).
 
 ### `policy_rules.params` by `rule_type`
 Amounts and percentages are decimal strings; `window_days` is a positive integer. Each shape is validated by a Pydantic model; unknown fields are rejected.

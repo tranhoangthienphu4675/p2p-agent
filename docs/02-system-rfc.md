@@ -6,7 +6,7 @@
 - **Changes in 1.1:** split safety checks from line matching, typed `hitl_reason`, pre-write guard, revised step limits.
 - **Databases:** Single PostgreSQL 16 container (`pgvector` enabled) with two logically isolated databases:
   - `odoo_db`: Owned exclusively by Odoo Community 18.0 (never queried directly by the AI Agent).
-  - `agent_db`: Owned by `p2p-agent` (`policy_chunks`, `policy_rules`, LangGraph checkpoint tables, `idempotency_records`, `approval_requests`, `decision_records`, `audit_logs`).
+  - `agent_db`: Owned by `p2p-agent` (`policy_chunks`, `policy_rules`, LangGraph checkpoint tables, `idempotency_records`, `approval_requests`, `decision_records`, `payment_holds`, `audit_logs`).
 
 ## 1. Five-Module Architecture & Responsibility Matrix
 | Module | Code Path | Mode | Primary Responsibility |

@@ -41,6 +41,19 @@ CREATE TABLE IF NOT EXISTS idempotency_records (
     created_at       timestamptz NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS payment_holds (
+    idempotency_key   text PRIMARY KEY REFERENCES idempotency_records,
+    po_number         text,
+    invoice_ref       text NOT NULL,
+    risk_code         text NOT NULL CHECK (risk_code IN (
+        'QTY_OVERBILLING', 'PRICE_DISPUTE', 'BANK_CHANGE_RISK',
+        'PROMPT_INJECTION', 'SPLIT_INVOICE', 'LINE_MISMATCH'
+    )),
+    reason            text NOT NULL,
+    evidence_summary  text NOT NULL,
+    created_at        timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS approval_requests (
     approval_id    text PRIMARY KEY,
     thread_id      text NOT NULL,

@@ -12,6 +12,7 @@ TABLES = {
     "idempotency_records",
     "approval_requests",
     "decision_records",
+    "payment_holds",
     "audit_logs",
 }
 
@@ -65,6 +66,24 @@ def test_only_write_reasons_carry_a_payload_hash(
 ) -> None:
     with pytest.raises(psycopg.errors.CheckViolation):
         add_request(conn, "a1", reason, payload_hash)
+
+
+def test_hold_without_po_needs_an_idempotency_record(conn: psycopg.Connection) -> None:
+    insert_hold = """
+        INSERT INTO payment_holds
+            (idempotency_key, invoice_ref, risk_code, reason, evidence_summary)
+        VALUES ('test-key', 'INV-1', 'PROMPT_INJECTION', 'r', 'e')
+    """
+    with pytest.raises(psycopg.errors.ForeignKeyViolation), conn.transaction():
+        conn.execute(insert_hold)
+
+    conn.execute(
+        """
+        INSERT INTO idempotency_records (idempotency_key, action_type, payload_hash)
+        VALUES ('test-key', 'place_payment_hold', 'hash')
+        """
+    )
+    conn.execute(insert_hold)
 
 
 def test_decision_needs_a_decider(conn: psycopg.Connection) -> None:
