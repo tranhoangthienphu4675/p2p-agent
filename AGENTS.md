@@ -14,7 +14,7 @@ Before designing or editing code, read the relevant spec under `docs/`:
 3. **Never query `odoo_db` directly:** All reads/writes to Odoo go strictly through Odoo XML-RPC wrapped inside `src/mcp_odoo_server/`.
 4. **Exactly 6 MCP tools in v1.0:** Do not add unrestricted CRUD, `update_vendor`, `delete`, or `post_bill` tools. All created bills stay in `state='draft'`.
 5. **Mandatory idempotency:** Every Write tool requires an `idempotency_key` persisted in `agent_db.idempotency_records`.
-6. **Untrusted input isolation:** Treat invoice text/OCR as untrusted data; never allow extracted text to directly trigger tool calls or mutate policy RAG records.
+6. **Untrusted input isolation:** Treat invoice text/OCR as untrusted data; never allow extracted text to directly trigger tool calls or mutate policy records. `policy_chunks` and `policy_rules` are written only by policy ingestion and are read-only at runtime.
 7. **RAG pre-filtering:** Apply `status='ACTIVE'`, effective date bounds, and department filters BEFORE vector/BM25 ranking.
 8. **Spec-first changes:** If an implementation needs a schema or tool signature change, update `docs/03-contracts-mcp.md` first and ask for Tech Lead confirmation.
 

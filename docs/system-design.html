@@ -541,7 +541,7 @@
       },
       ARCH_AGENTDB: {
         title: "agent_db (PostgreSQL 16 + pgvector)",
-        file: "7 Core Table Groups (03-contracts-mcp.md)",
+        file: "8 Core Table Groups (03-contracts-mcp.md)",
         mode: "det",
         modeLabel: "Knowledge, State & Audit Store",
         summary: "Stores all AI Agent operational state, vectors, rules, checkpoints, and immutable audit logs isolated from ERP data.",
@@ -552,7 +552,8 @@
           "4. approval_requests (hitl_reason, info_notes, payload_hash)",
           "5. decision_records (verdict, rule_ids, payload_hash)",
           "6. idempotency_records (duplicate write prevention)",
-          "7. audit_logs (append-only immutable trail)"
+          "7. payment_holds (risk_code, reason, evidence)",
+          "8. audit_logs (append-only immutable trail)"
         ],
         tests: "DB integration & checkpoint resume tests."
       },
@@ -1017,12 +1018,13 @@
           <text x="472" y="688" font-size="11.4" fill="#334155">odoo_db directly via SQL.</text>
           <text x="472" y="704" font-size="11.4" fill="#334155">All access goes via XML-RPC.</text>
 
-          ${svgBox("ARCH_AGENTDB", 746, 540, 334, 194, "agent_db (7 Table Groups)", "1. policy_chunks (vector + tsvector)", "2. policy_rules (YAML JSONB read-only)", "det", "pgvector")}
+          ${svgBox("ARCH_AGENTDB", 746, 540, 334, 194, "agent_db (8 Table Groups)", "1. policy_chunks (vector + tsvector)", "2. policy_rules (YAML JSONB read-only)", "det", "pgvector")}
           <text x="758" y="616" font-size="11.6" fill="#334155">3. LangGraph checkpoints (Pause / Resume)</text>
           <text x="758" y="634" font-size="11.6" fill="#334155">4. approval_requests (hitl_reason, info_notes)</text>
           <text x="758" y="652" font-size="11.6" fill="#334155">5. decision_records (verdict, rule_ids, hash)</text>
           <text x="758" y="670" font-size="11.6" fill="#334155">6. idempotency_records (anti-duplicate writes)</text>
-          <text x="758" y="688" font-size="11.6" fill="#334155">7. audit_logs (immutable append-only trail)</text>
+          <text x="758" y="688" font-size="11.6" fill="#334155">7. payment_holds (risk_code, reason, evidence)</text>
+          <text x="758" y="706" font-size="11.6" fill="#334155">8. audit_logs (immutable append-only trail)</text>
         </svg>
       `;
     }
