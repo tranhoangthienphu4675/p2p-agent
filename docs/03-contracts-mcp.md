@@ -1,6 +1,7 @@
 # Interface Contracts, Odoo Mapping & MCP Tool Specification
 
-- **Version:** 1.3 (Frozen)
+- **Version:** 1.4 (Frozen)
+- **Changes in 1.4:** `place_payment_hold` works without a PO or a resolved vendor (`po_number` optional, `vendor_key` in the idempotency key).
 - **Changes in 1.3:** `SPLIT` rule type; `approval_requests` status values and `info_notes`.
 - **Changes in 1.2:** `policy_rules` table and rule parameter schemas; `rule_ids` on `decision_records`.
 - **Changes in 1.1:** write authorization via `thread_id`/`approval_id`, vendor-wide duplicate lookup, `LINE_MISMATCH`, `decision_records` table.
@@ -29,7 +30,7 @@
 | Tool Name | Input Parameters | Authorization & Side-Effect |
 | :--- | :--- | :--- |
 | `create_draft_vendor_bill` | `idempotency_key: str, thread_id: str, approval_id: str \| None, po_number: str, vendor_id: int, invoice_ref: str, invoice_date: str, lines: list[BillLine], decision_summary: str, citations: list[str]` | Creates `account.move` strictly in `state='draft'`. Never posts/pays. Requires a verified authorization (see below). |
-| `place_payment_hold` | `idempotency_key: str, po_number: str, invoice_ref: str, risk_code: Literal["QTY_OVERBILLING", "PRICE_DISPUTE", "BANK_CHANGE_RISK", "PROMPT_INJECTION", "SPLIT_INVOICE", "LINE_MISMATCH"], reason: str, evidence_summary: str` | Writes structured hold note + follow-up activity in Odoo chatter on `purchase.order` and persists hold record in `agent_db`. Never modifies vendor master bank records. |
+| `place_payment_hold` | `idempotency_key: str, invoice_ref: str, risk_code: Literal["QTY_OVERBILLING", "PRICE_DISPUTE", "BANK_CHANGE_RISK", "PROMPT_INJECTION", "SPLIT_INVOICE", "LINE_MISMATCH"], reason: str, evidence_summary: str, po_number: str \| None = None` | Persists hold record in `agent_db` and, when `po_number` is given, writes structured hold note + follow-up activity in Odoo chatter on `purchase.order`. Omit `po_number` when the invoice has none or it does not exist in Odoo. Never modifies vendor master bank records. |
 
 **Write authorization (enforced inside the MCP server, not only in the graph).** `create_draft_vendor_bill` recomputes `payload_hash` from its input and reads `agent_db`. It proceeds only if one of these exists for `thread_id` with the same `payload_hash`:
 - a `decision_records` row with `verdict = 'AUTO_APPROVED'`; or
@@ -38,8 +39,8 @@
 Otherwise it returns `POLICY_GATE_DENIED`. `payload_hash` is the SHA-256 of canonical JSON over `vendor_id`, `po_number`, `invoice_ref`, `invoice_date`, and `lines`.
 
 ## 3. Idempotency & Error Contract
-- **Idempotency Key Formula:** `sha256(f"{vendor_id}:{normalized_invoice_ref}:{action_type}")`.
-- **Replay Behavior:** Stored in `agent_db.idempotency_records`. Re-calling a Write tool with an existing key returns the original `erp_record_id` with `replayed=true` without creating a duplicate Odoo record.
+- **Idempotency Key Formula:** `sha256(f"{vendor_key}:{normalized_invoice_ref}:{action_type}")`. `vendor_key` is the `vendor_id`. Only for `place_payment_hold`, it falls back to `thread_id` when the vendor is not resolved (e.g., `HOLD_SECURITY` before the ERP lookup).
+- **Replay Behavior:** Stored in `agent_db.idempotency_records`. Re-calling a Write tool with an existing key returns the original `erp_record_id` (null for a hold without a PO) with `replayed=true` without creating a duplicate Odoo record.
 - **Standard Error Codes:** `VENDOR_NOT_FOUND`, `PO_NOT_FOUND`, `INVALID_AMOUNT_FORMAT`, `IDEMPOTENCY_CONFLICT`, `POLICY_GATE_DENIED`, `ODOO_RPC_TIMEOUT`, `ODOO_RPC_ERROR`.
 
 ## 4. `agent_db` Core Tables (Minimal Schema)
