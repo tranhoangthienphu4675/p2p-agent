@@ -26,6 +26,7 @@ Then run `wsl --shutdown` in Windows PowerShell and reopen Ubuntu.
 ```bash
 cp .env.example .env    # then change the passwords
 docker compose up -d --wait
+docker compose exec -T db psql -U agent -d agent_db < scripts/init_agent_db.sql
 uv run --env-file .env python -m mcp_odoo_server.healthcheck
 ```
 
