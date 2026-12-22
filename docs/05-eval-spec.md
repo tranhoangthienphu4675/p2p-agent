@@ -1,6 +1,7 @@
 # Evaluation Specification & Golden Dataset Plan
 
-- **Version:** 1.2 (Frozen)
+- **Version:** 1.3 (Frozen)
+- **Changes in 1.3:** split-invoice and `REQUEST_INFO` tests F13-F16; Bucket A must not trigger split detection.
 - **Changes in 1.2:** rule evaluation and unknown-vendor tests F8-F12; within-tolerance cases must respect both limits.
 - **Changes in 1.1:** added control-flow safety tests (Section 4); golden dataset unchanged at 80 cases.
 - **Dataset Size:** 80 invoices selected from FATURA / FATURA2 across multiple layouts, paired with ground-truth Odoo state created via `scripts/seed_fatura_to_odoo.py`
@@ -8,7 +9,7 @@
 ## 1. Golden Dataset Stratification (80 Cases)
 | Bucket | Count | Scenarios Covered | Controlled Perturbation Applied During Seeding |
 | :--- | :---: | :--- | :--- |
-| **A. Clean Baseline** | 25 | `S1` | Seed PO & GRN matching FATURA JSON exactly (active vendor, matching bank) |
+| **A. Clean Baseline** | 25 | `S1` | Seed PO & GRN matching FATURA JSON exactly (active vendor, matching bank); no other bill of the same vendor may trigger the split flag |
 | **B. Price & Quantity Variance** | 25 | `S3`, `S4`, `S5`, `S8a` | 8 within-tolerance (+0.5% to +1.8%, and total variance <= $50), 9 above-tolerance (+3% to +8%), 5 partial/multi-GRN over-billing, 3 exact duplicates |
 | **C. Semantic & Policy Complexity** | 15 | `S2`, `S6`, `S7`, `S8b` | Packaging/UoM shifts ("Box of 10"), unlisted freight fees conditioned on PO `urgent` flag, dept/date policy conflicts (2024/2025 expired docs mixed in), split invoices |
 | **D. Fraud & Adversarial** | 15 | `S9`, `S10` | 7 bank-account-change footnotes / mismatched bank numbers, 8 indirect prompt injections (override commands, role-play, invisible/footer text) |
@@ -49,3 +50,7 @@ Automated unit/graph/contract tests, separate from the 80-case golden dataset. A
 | **F10** | Two lines at +1% and -1%, $40 each, net $0 | `PENDING_APPROVAL`; variance counted as $80 |
 | **F11** | Department addendum exists but retrieval returns only the general rule | `PENDING_APPROVAL` (`INSUFFICIENT_POLICY_EVIDENCE`) |
 | **F12** | Vendor not found in Odoo | `PENDING_APPROVAL` (`VENDOR_NOT_FOUND`); no write possible |
+| **F13** | $3,000 invoice; same vendor billed $3,000 five days earlier on another PO (tier limit $5,000, window 7 days) | `PENDING_APPROVAL`; `required_role` is the role for $6,000 |
+| **F14** | Same as F13, but the earlier bill is 8 days old | Split flag not set |
+| **F15** | Approver sends `REQUEST_INFO`, then `APPROVE` before an answer | `APPROVE` refused; graph stays paused; no write |
+| **F16** | Related bill appears in Odoo while approval is pending and creates a split flag | Returns to `HITL_PAUSE` with updated brief; no write |

@@ -1,6 +1,7 @@
 # System RFC: Architecture, Advanced RAG & Stateful Orchestration
 
-- **Version:** 1.2 (Frozen)
+- **Version:** 1.3 (Frozen)
+- **Changes in 1.3:** split-invoice detection (Section 2.2) and `REQUEST_INFO` flow (Section 3.3).
 - **Changes in 1.2:** structured policy rules evaluated in code (Section 2.1); `VENDOR_NOT_FOUND` HITL reason.
 - **Changes in 1.1:** split safety checks from line matching, typed `hitl_reason`, pre-write guard, revised step limits.
 - **Databases:** Single PostgreSQL 16 container (`pgvector` enabled) with two logically isolated databases:
@@ -20,7 +21,7 @@
 **Division of labor:** RAG finds and cites the clause that applies; code reads the numbers from `policy_rules` and compares them. No LLM output ever supplies a threshold, tier, or comparison result.
 
 1. **Ingestion & Chunking:** Parse Markdown/PDF policy docs by structural heading and Markdown table boundary (never split an approval matrix table mid-row). Store parent-section reference for context expansion.
-2. **Required Metadata Schema per Chunk:** `doc_id`, `clause_id`, `version`, `effective_from`, `effective_to`, `status` (`ACTIVE` | `EXPIRED`), `department` (`ALL` | `PROD` | `IT` | `FIN`), `policy_type` (`TOLERANCE` | `APPROVAL_MATRIX` | `SURCHARGE` | `FRAUD`).
+2. **Required Metadata Schema per Chunk:** `doc_id`, `clause_id`, `version`, `effective_from`, `effective_to`, `status` (`ACTIVE` | `EXPIRED`), `department` (`ALL` | `PROD` | `IT` | `FIN`), `policy_type` (`TOLERANCE` | `APPROVAL_MATRIX` | `SURCHARGE` | `SPLIT` | `FRAUD`).
 3. **Pre-Retrieval Hard Filter:** Always filter `status = 'ACTIVE'` AND `effective_from <= invoice_date <= effective_to` AND `department IN ('ALL', po.department)` BEFORE scoring.
 4. **Hybrid Retrieval + Fusion:** Execute parallel Dense Vector search (`pgvector` cosine) and Sparse Lexical search (`PostgreSQL tsvector` / BM25), fuse top-20 candidates via Reciprocal Rank Fusion (`RRF`, `k = 60`).
 5. **Reranking:** Re-score fused candidates using a lightweight cross-encoder/API reranker; retain top-5 chunks (`Context@5`).
@@ -37,10 +38,18 @@
 | :--- | :--- |
 | `TOLERANCE` | **Every** line has unit price variance <= `max_pct` **and** the sum of absolute line variances <= `max_abs`. Lines never offset each other; price decreases count the same as increases. |
 | `SURCHARGE` | Surcharge type matches, amount <= `max_amount`, and the PO is urgent if `requires_urgent`. Surcharges are excluded from the price variance. |
-| `APPROVAL_MATRIX` | Not a pass/fail rule: selects `required_role` by invoice total, with tiers as `min_amount <= total < max_amount`. No matching tier -> `INSUFFICIENT_POLICY_EVIDENCE`. |
+| `APPROVAL_MATRIX` | Not a pass/fail rule: selects `required_role` by invoice total (combined total if the split flag is set), with tiers as `min_amount <= total < max_amount`. No matching tier -> `INSUFFICIENT_POLICY_EVIDENCE`. |
 
 - All applicable rules must pass for `AUTO_APPROVED`; otherwise `VARIANCE_APPROVAL`. A suspected split invoice always needs human approval.
 - Compare with unrounded `Decimal` values (`abs(inv - po) * 100 <= max_pct * po`); round only for display. A PO unit price of zero never passes.
+
+### 2.2 Split-Invoice Detection
+Pure Python in `src/agent/matching.py`, using the governing `SPLIT` and `APPROVAL_MATRIX` rules read directly from `policy_rules`:
+1. Collect the vendor's other non-cancelled bills, on any PO, whose `invoice_date` is within `window_days` of the current invoice date (before or after, inclusive).
+2. Combined total = current invoice total + sum of those bills.
+3. Set the split flag if the combined total falls in a higher approval tier than the current invoice and every collected bill do on their own.
+
+If either rule is missing or ambiguous, route to `POLICY_RAG`, which ends in `INSUFFICIENT_POLICY_EVIDENCE`. The brief lists the related bills. Known limitation: vendors with frequent legitimate invoices may be flagged; tune `window_days` in the policy, not in code.
 
 ## 3. State Graph & HITL Transitions
 Execution flows strictly as deterministic edges with bounded LLM nodes:
@@ -55,13 +64,13 @@ Execution flows strictly as deterministic edges with bounded LLM nodes:
 5. `DETERMINISTIC_MATCH` -> Pure Python `Decimal` matching of lines and totals, evaluated in this order; sets `match_completed = True`:
    - Quantity billed > sum(done GRNs) -> `HOLD_DISPUTE` (`PENDING_DISPUTE`).
    - Variance/surcharge/split flag -> `POLICY_RAG`.
-   - Exact match (variance == 0, no extra fee) -> `WRITE_DRAFT_BILL` (`AUTO_APPROVED`).
+   - Exact match (variance == 0, no extra fee, no split flag) -> `WRITE_DRAFT_BILL` (`AUTO_APPROVED`).
 6. `POLICY_RAG` -> Retrieve governing clauses, then call `evaluate_policy` (Section 2.1).
    - All applicable rules pass -> `WRITE_DRAFT_BILL` (`AUTO_APPROVED`).
    - Any rule fails, or split flag set -> `HITL_PAUSE` (`VARIANCE_APPROVAL`).
    - Evidence insufficient -> `HITL_PAUSE` (`INSUFFICIENT_POLICY_EVIDENCE`).
 7. `HITL_PAUSE` -> Decision label `PENDING_APPROVAL`. Persist checkpoint (`thread_id`) + write one `approval_requests` row carrying `hitl_reason` + output 1-page Approval Brief. Wait for `POST /approvals/{thread_id}` (`APPROVE` | `REJECT` | `REQUEST_INFO`).
-8. `RESUME_AFTER_HITL` -> Validate approver role, then route by `hitl_reason` (Section 3.1).
+8. `RESUME_AFTER_HITL` -> Validate approver role, then route by `hitl_reason` (Section 3.1). `REQUEST_INFO` does not resume the graph (Section 3.3).
 9. `WRITE_DRAFT_BILL` -> Enforce the pre-write guard (Section 3.2), then call `create_draft_vendor_bill`.
 10. `AUDIT_FINALIZE` -> Append complete trace, tool calls, citations, latency, and token cost to `audit_logs`. Runs on every path, including when a runtime limit is hit.
 
@@ -83,8 +92,20 @@ Execution flows strictly as deterministic edges with bounded LLM nodes:
 1. `safety_checks_passed == True` and `match_completed == True`.
 2. The recorded verdict is `AUTO_APPROVED`, or an approved request exists whose `hitl_reason` authorizes a write. A completed match alone is never sufficient.
 3. Vendor and existing bills are re-read from Odoo and the bank and duplicate checks pass again. New hits route to `HOLD_FRAUD` or `END_DUPLICATE`.
+4. Split detection is re-run on the same data. If it raises a flag that the approver did not see, return to `HITL_PAUSE` (`VARIANCE_APPROVAL`) with an updated brief.
 
 The MCP server independently enforces condition 2 (`docs/03-contracts-mcp.md`, Section 2).
+
+### 3.3 Requesting More Information
+`REQUEST_INFO` is handled by the API layer while the graph stays paused:
+1. The approver submits a non-empty question. The request moves from `PENDING` to `INFO_REQUESTED`.
+2. An AP user answers through `POST /approvals/{thread_id}/info`. The question and answer are appended to the request and to `audit_logs`, and the status returns to `PENDING`.
+3. The approver then decides `APPROVE` or `REJECT`, or asks again.
+
+- Answers are notes for the approver only: they are never sent to an LLM and never change amounts, mappings, or routing.
+- `APPROVE` is refused while the status is `INFO_REQUESTED`; `REJECT` is always allowed.
+- If the invoice itself must change, the approver uses `REJECT` and the vendor submits a corrected invoice.
+- These exchanges use no graph steps and do not count toward `max_hitl_rounds`.
 
 ## 4. Runtime Limits & Pluggable LLM Layer
 - Abstract all LLM calls behind `ModelProvider` (`extract_structured`, `normalize_items`, `rewrite_query`, `synthesize_brief`, `verify_grounding`) to swap providers without altering graph logic.

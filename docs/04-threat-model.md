@@ -1,6 +1,7 @@
 # Threat Model & Operational Guardrails
 
-- **Version:** 1.2 (Frozen)
+- **Version:** 1.3 (Frozen)
+- **Changes in 1.3:** added T8 (approval-limit evasion) and `REQUEST_INFO` audit rule.
 - **Changes in 1.2:** T4 and T6 cover structured policy rules.
 - **Changes in 1.1:** controls T2, T3, T5, T7 aligned with RFC 1.1 check gates and pre-write guard.
 - **Framework Alignment:** STRIDE + OWASP Top 10 for LLM Applications (focus on LLM01 Prompt Injection, LLM06 Excessive Agency, LLM08 Vector/RAG Poisoning)
@@ -15,7 +16,9 @@
 | **T5** | **Duplicate Billing / Retry Double-Write** | High | Mandatory `idempotency_key` table in `agent_db` + vendor-wide `list_existing_bills` check in `PRE_MATCH_SAFETY_CHECK`, repeated right before the write to cover changes during HITL wait. | Replay test sending identical invoice twice concurrently + flow tests F5, F7 |
 | **T6** | **Stale / Poisoned Policy Retrieval** | High | Metadata hard-filter (`status='ACTIVE'`, date bounds) applied prior to vector/BM25 scoring. Policy corpus is read-only at runtime; vendor inputs never written to RAG index or `policy_rules`. The governing clause must be present in retrieved context, or the case goes to a human. | Scenario `S7` expired-policy leakage test (0.0% target) + rule test F11 |
 | **T7** | **Runaway Loop / API Cost Spike** | Medium | Hard limits per invoice: `max_graph_steps = 20`, `max_hitl_rounds = 3`, `max_llm_calls = 8`, max invoice token cap, API timeout = 20s, target mean cost <= `$0.05`. | Fault-injection test simulating malformed OCR & RPC timeouts |
+| **T8** | **Approval-Limit Evasion** by splitting one purchase into several smaller invoices | High | Deterministic split detection on the vendor's combined total within `window_days`, re-run right before the write. A flagged case always needs a human with the role for the combined total. | Scenario `S8` split cases + flow tests F13, F14, F16 |
 
 ## 2. HITL & Audit Rules
 - Every approval decision requires explicit `approver_id`, `approver_role`, and non-empty `reason` when overriding a variance.
+- `REQUEST_INFO` questions and answers are logged with their author; answers never reach an LLM or change routing.
 - `audit_logs` is append-only (no `UPDATE` or `DELETE` calls exposed in application layer).

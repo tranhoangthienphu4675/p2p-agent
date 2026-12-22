@@ -1,6 +1,7 @@
 # Interface Contracts, Odoo Mapping & MCP Tool Specification
 
-- **Version:** 1.2 (Frozen)
+- **Version:** 1.3 (Frozen)
+- **Changes in 1.3:** `SPLIT` rule type; `approval_requests` status values and `info_notes`.
 - **Changes in 1.2:** `policy_rules` table and rule parameter schemas; `rule_ids` on `decision_records`.
 - **Changes in 1.1:** write authorization via `thread_id`/`approval_id`, vendor-wide duplicate lookup, `LINE_MISMATCH`, `decision_records` table.
 - **Protocol:** MCP Python SDK (stdio or streamable HTTP) between Agent and `mcp_odoo_server`
@@ -44,18 +45,19 @@ Otherwise it returns `POLICY_GATE_DENIED`. `payload_hash` is the SHA-256 of cano
 ## 4. `agent_db` Core Tables (Minimal Schema)
 1. `policy_chunks` (`chunk_id`, `doc_id`, `clause_id`, `content`, `embedding vector`, `tsv tsvector`, metadata JSONB)
 2. `idempotency_records` (`idempotency_key PK`, `action_type`, `erp_record_id`, `payload_hash`, `created_at`)
-3. `approval_requests` (`approval_id PK`, `thread_id` indexed, `hitl_reason`, `payload_hash` (null for reasons that do not authorize a write), `invoice_ref`, `po_number` (nullable), `required_role`, `status`, `brief_json`, `decision`, `decided_by`, `decided_at`). One thread may have several rows over time, but at most one pending.
+3. `approval_requests` (`approval_id PK`, `thread_id` indexed, `hitl_reason`, `payload_hash` (null for reasons that do not authorize a write), `invoice_ref`, `po_number` (nullable), `required_role`, `status` (`PENDING` | `INFO_REQUESTED` | `DECIDED`), `info_notes JSONB`, `brief_json`, `decision`, `decided_by`, `decided_at`). One thread may have several rows over time, but at most one not yet `DECIDED`.
 4. `audit_logs` (`event_id`, `thread_id`, `step_name`, `actor`, `input_digest`, `output_json`, `tokens_in`, `tokens_out`, `latency_ms`, `created_at` — append-only)
 5. `decision_records` (`decision_id PK`, `thread_id`, `verdict`, `rule_ids`, `payload_hash`, `created_at`) — written by the graph only after both check gates complete.
 6. `policy_rules` (`rule_id PK`, `doc_id`, `clause_id`, `version`, `rule_type`, `department`, `effective_from`, `effective_to`, `status`, `params JSONB`) — written only by policy ingestion, read-only at runtime.
 7. LangGraph checkpoint tables (managed by `langgraph-checkpoint-postgres`).
 
 ### `policy_rules.params` by `rule_type`
-All numbers are decimal strings. Each shape is validated by a Pydantic model; unknown fields are rejected.
+Amounts and percentages are decimal strings; `window_days` is a positive integer. Each shape is validated by a Pydantic model; unknown fields are rejected.
 | `rule_type` | `params` |
 | :--- | :--- |
 | `TOLERANCE` | `{"max_pct": "2.00", "max_abs": "50.00"}` |
 | `APPROVAL_MATRIX` | `{"tiers": [{"min_amount": "0.00", "max_amount": "5000.00", "required_role": "MANAGER"}, {"min_amount": "5000.00", "max_amount": null, "required_role": "DIRECTOR"}]}` |
 | `SURCHARGE` | `{"surcharge_type": "FREIGHT", "requires_urgent": true, "max_amount": "100.00"}` |
+| `SPLIT` | `{"window_days": 7}` |
 
 Values above are examples; real values come from `data/policies/`. `FRAUD` clauses have no rule row because fraud signals always escalate.
