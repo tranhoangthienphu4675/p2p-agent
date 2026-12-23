@@ -1,6 +1,7 @@
 # Interface Contracts, Odoo Mapping & MCP Tool Specification
 
-- **Version:** 1.6 (Frozen)
+- **Version:** 1.7 (Frozen)
+- **Changes in 1.7:** `qty_invoiced` on purchase order lines (Section 2.1); approval tiers must start at zero and have no gaps (Section 4).
 - **Changes in 1.6:** `BillLine`, write tool outputs, hash and normalization details, error text format, retry rule, extra checks before a bill is created (Sections 2.1 and 3).
 - **Changes in 1.5:** format of the department and urgency tag on purchase orders (Section 1.1); the Odoo field is `notes`, not `note`.
 - **Changes in 1.4:** `place_payment_hold` works without a PO or a resolved vendor (`po_number` optional, `vendor_key` in the idempotency key); hold details stored in the new `payment_holds` table.
@@ -27,7 +28,7 @@
 | Tool Name | Input Parameters | Output Summary |
 | :--- | :--- | :--- |
 | `get_vendor_profile` | `vendor_identifier: str` (name or VAT) | `{vendor_id, name, vat, active, verified_bank_accounts: list[str]}` |
-| `get_purchase_order` | `po_number: str` | `{po_id, po_number, vendor_id, state, department, is_urgent: bool, currency, lines: [{line_id, sku, name, uom, qty_ordered, unit_price}]}` |
+| `get_purchase_order` | `po_number: str` | `{po_id, po_number, vendor_id, state, department, is_urgent: bool, currency, lines: [{line_id, sku, name, uom, qty_ordered, qty_invoiced, unit_price}]}` |
 | `list_goods_receipts` | `po_number: str` | `{po_number, receipts: [{grn_name, state, date_done, items: [{sku, uom, qty_received}]}]}` |
 | `list_existing_bills` | `vendor_id: int, po_number: str \| None = None` (omit `po_number` for duplicate checks: all bills of the vendor) | `{bills: [{bill_id, invoice_ref, po_number, state, amount_total, invoice_date}]}` |
 
@@ -45,6 +46,7 @@ Otherwise it returns `POLICY_GATE_DENIED`. `payload_hash` is the SHA-256 of cano
 
 ### 2.1 Tool Details
 - **`get_vendor_profile`** compares the whole name or VAT, ignoring case. Archived vendors are returned with `active: false`. Several matches count as `VENDOR_NOT_FOUND`, so that a human picks the right one.
+- **`get_purchase_order`**: `qty_invoiced` is what other bills already claim of the order line, in its unit of measure. Odoo counts draft and posted bills, leaves out cancelled ones and subtracts credit notes. A bill entered by hand counts only if its lines are linked to the order.
 - **`list_goods_receipts`** returns only incoming receipts in state `done`.
 - **`list_existing_bills`** returns bills in every state, including `cancel`; the caller filters.
 - **`BillLine`**: `{line_id: int | null, description: str, qty: str, unit_price: str}`. `line_id` is the order line from `get_purchase_order`, and `qty` and `unit_price` use its unit of measure. It is null only for an approved surcharge. `qty` is above zero, `unit_price` is not negative, and both have at most two decimals, because Odoo would silently round more.
@@ -73,7 +75,7 @@ Otherwise it returns `POLICY_GATE_DENIED`. `payload_hash` is the SHA-256 of cano
 8. LangGraph checkpoint tables (managed by `langgraph-checkpoint-postgres`).
 
 ### `policy_rules.params` by `rule_type`
-Amounts and percentages are decimal strings; `window_days` is a positive integer. Each shape is validated by a Pydantic model; unknown fields are rejected.
+Amounts and percentages are decimal strings; `window_days` is a positive integer. Each shape is validated by a Pydantic model; unknown fields are rejected. Approval tiers start at `"0.00"` and each one begins where the previous one ends, so a gap fails the ingestion.
 | `rule_type` | `params` |
 | :--- | :--- |
 | `TOLERANCE` | `{"max_pct": "2.00", "max_abs": "50.00"}` |
