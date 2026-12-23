@@ -13,6 +13,7 @@ __pycache__/
 # Large raw datasets & Docker volumes
 data/fatura/*
 !data/fatura/.gitkeep
+data/golden/review/
 pgdata/
 odoo_data/
 

@@ -36,6 +36,33 @@ Both ports listen on localhost only.
 
 `docker compose down` stops the stack and keeps the data. `docker compose down -v` deletes it.
 
+## Golden dataset
+
+The evaluation invoices are FATURA2 images with some fields reprinted, such as the date and the PO
+number (see `docs/05-eval-spec.md`, Section 1.1). To rebuild them, download the source (330 MB):
+
+```bash
+base=https://huggingface.co/datasets/mathieu1256/FATURA2-invoices/resolve/bcbb2fbb3c4701b87f5659ecbfbc55ad695aac21/data
+mkdir -p data/fatura/fatura2-hf
+for split in train test; do
+  curl -fL -o "data/fatura/fatura2-hf/$split-00000-of-00001.parquet" "$base/$split-00000-of-00001.parquet"
+done
+uv run python -m golden.build
+```
+
+To browse the source images, unpack them to `data/fatura/images/<split>/<vendor>/<id>.jpg`:
+
+```bash
+uv run python -m golden.export
+```
+
+Cases are defined in `data/golden/manifest.json`. The images go to `data/golden/images/`, and
+before/after sheets for the visual review go to `data/golden/review/` (not committed).
+
+FATURA2 is synthetic data published under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+([source](https://zenodo.org/records/10371464)); the images here are modified. The Liberation fonts
+in `src/golden/fonts/` are under the SIL Open Font License.
+
 ## Checks
 
 ```bash
