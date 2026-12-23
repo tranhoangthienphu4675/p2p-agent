@@ -68,8 +68,9 @@ def _fill(template: str, values: dict[str, str]) -> str:
         raise PatchError(f"{template!r}: the ground truth has no value for {error}") from error
 
 
-def _padded(box: Box) -> Box:
-    return box[0] - PADDING, box[1] - PADDING, box[2] + PADDING, box[3] + PADDING
+def _padded(image: Image.Image, box: Box) -> Box:
+    left, top = max(box[0] - PADDING, 0), max(box[1] - PADDING, 0)
+    return left, top, min(box[2] + PADDING, image.width), min(box[3] + PADDING, image.height)
 
 
 def _is_blank(image: Image.Image, box: Box) -> bool:
@@ -78,12 +79,17 @@ def _is_blank(image: Image.Image, box: Box) -> bool:
 
 
 def _erase(original: Image.Image, draw: ImageDraw.ImageDraw, label: Label) -> None:
-    x0, y0, x1, y1 = _padded(label.box)
+    x0, y0, x1, y1 = _padded(original, label.box)
+    # A side on the page edge has no neighbour to cut into.
     border = [
-        (x0, y0, x1, y0 + 1),
-        (x0, y1 - 1, x1, y1),
-        (x0, y0, x0 + 1, y1),
-        (x1 - 1, y0, x1, y1),
+        side
+        for side, on_edge in [
+            ((x0, y0, x1, y0 + 1), y0 == 0),
+            ((x0, y1 - 1, x1, y1), y1 == original.height),
+            ((x0, y0, x0 + 1, y1), x0 == 0),
+            ((x1 - 1, y0, x1, y1), x1 == original.width),
+        ]
+        if not on_edge
     ]
     if not all(_is_blank(original, side) for side in border):
         raise PatchError(f"erasing {label.text!r} would cut into something next to it")
@@ -96,7 +102,7 @@ def _find_ink(image: Image.Image) -> Box | None:
 
 
 def _ink_box(image: Image.Image, label: Label) -> Box:
-    x0, y0, _, _ = area = _padded(label.box)
+    x0, y0, _, _ = area = _padded(image, label.box)
     ink = _find_ink(image.crop(area))
     if ink is None:
         raise PatchError(f"no text found on the image for {label.text!r}")

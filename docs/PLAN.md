@@ -61,8 +61,8 @@
 - [x] Boot stack via `docker compose up -d`, initialize Odoo at `http://localhost:8069`, install **Purchase**, **Inventory**, and **Invoicing** apps, and verify XML-RPC auth from Python.
 
 ### PR 3: Initial FATURA Sample (10 Cases) & Reverse Seeding Script
-- [ ] Select 10 representative FATURA / FATURA2 invoice pairs (image + JSON) covering S1–S5, S8a, S9 and document ground truth in `data/golden/manifest.json`.
-- [x] Implement the invoice image patching tool (`src/golden/`, `docs/05-eval-spec.md` Section 1.1) with the first case, `case-001`.
+- [x] Select 10 representative FATURA / FATURA2 invoice pairs (image + JSON) covering S1–S5, S8a, S9 and document ground truth in `data/golden/manifest.json`.
+- [x] Implement the invoice image patching tool (`src/golden/`, `docs/05-eval-spec.md` Section 1.1).
 - [ ] Implement `scripts/seed_fatura_to_odoo.py` via Odoo XML-RPC:
   - Create/upsert Vendors (`res.partner` with verified `bank_ids`, `vat`, `supplier_rank`, `active`).
   - Create Products & Purchase Orders (`purchase.order`, `purchase.order.line`, structured `note` tag for `department` & `is_urgent`).

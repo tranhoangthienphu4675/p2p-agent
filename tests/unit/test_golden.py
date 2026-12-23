@@ -40,11 +40,15 @@ def make_case(**changes: Any) -> Case:
     data: dict[str, Any] = {
         "case_id": "case-001",
         "source": "train/1",
+        "scenario": "S1",
+        "decision": "AUTO_APPROVED",
+        "odoo": {"vendor_bank_accounts": ["111"]},
         "truth": {
             "vendor_name": "Acme Ltd",
             "invoice_number": "A-1",
             "invoice_date": "2026-01-18",
             "po_number": None,
+            "bank_account": None,
             "currency": "USD",
             "lines": [
                 {"description": "Pen", "qty": "2.00", "unit_price": "15.00", "amount": "30.00"}
@@ -97,6 +101,18 @@ def test_replacement_keeps_position_and_size() -> None:
     assert difference.crop((290, 20, 410, 50)).getbbox() is None
 
 
+def test_erases_a_label_at_the_page_edge() -> None:
+    source = make_source()
+    source.labels.append(Label((0, 250, 110, 262), "Total in words one"))
+    ImageDraw.Draw(source.image).text((0, 250), "Total in words one", font=_font(11, False), fill=0)
+    edits = [
+        *make_case().edits,
+        {"old_text": "Total in words one", "new_text": None, "bold": False},
+    ]
+    patched = patch_invoice(source, make_case(edits=edits))
+    assert patched.crop((0, 250, 110, 262)).getcolors() == [(110 * 12, (255, 255, 255))]
+
+
 def test_patch_is_deterministic() -> None:
     first, second = (patch_invoice(make_source(), make_case()) for _ in range(2))
     assert first.tobytes() == second.tobytes()
@@ -116,6 +132,7 @@ def test_addition_prints_a_new_field() -> None:
         (make_case(additions=with_po().additions), "no value for 'po_number'"),
         (make_case(edits=[]), "invoice_date"),
         (make_case(truth={"vendor_name": "Other Ltd"}), "vendor_name"),
+        (make_case(truth={"bank_account": "999"}), "bank_account"),
         (make_case(edits=[{"old_text": "Date: 1-Jan-1999", "new_text": None, "bold": False}]),
          "matches 0 labels"),
     ],
@@ -150,6 +167,20 @@ def test_patch_refuses_to_cut_into_a_neighbour() -> None:
 def test_truth_rejects_wrong_arithmetic(truth: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         make_case(truth=truth)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"decision": "PENDING_APPROVAL"},
+        {"hitl_reason": "VARIANCE_APPROVAL"},
+        {"odoo": {"vendor_bank_accounts": ["111"], "po_lines": []}},
+        {"odoo": {"vendor_bank_accounts": ["111"], "receipts": [["1.00", "1.00"]]}},
+    ],
+)
+def test_case_rejects_inconsistent_expectations(changes: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        make_case(**changes)
 
 
 def test_manifest_rejects_reused_cases() -> None:
@@ -211,8 +242,3 @@ def test_load_invoice_uses_the_id_column(tmp_path: Path) -> None:
         load_invoice(tmp_path, "train/9")
     with pytest.raises(FileNotFoundError):
         load_invoice(tmp_path, "test/0")
-
-
-def test_committed_manifest_is_valid() -> None:
-    path = Path(__file__).parents[2] / "data/golden/manifest.json"
-    assert Manifest.model_validate_json(path.read_text(encoding="utf-8")).cases

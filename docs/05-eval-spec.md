@@ -18,8 +18,8 @@
 ### 1.1 Invoice Image Patching
 FATURA images cannot be used as they are: invoice dates end in 2023 (no 2024-2026 policy would apply), most invoices have no PO number, and the printed total rarely equals sub-total, discount and tax combined. `python -m golden.build` therefore prints the ground truth onto a copy of each image.
 
-- **Source of truth:** `data/golden/manifest.json` holds the ground truth and the edits of each case. Edits take their new values from the ground truth, and Odoo seeding must read the same file.
-- **Edited in every case:** invoice date and PO number (except cases that test a missing PO). Tax, discount and total-in-words are erased, and the total is reprinted as the sum of the line items.
+- **Source of truth:** `data/golden/manifest.json` holds the ground truth, the edits, the expected decision and the Odoo state (order lines, receipts, vendor bank accounts, earlier bill) of each case. Edits take their new values from the ground truth, and Odoo seeding must read the same file.
+- **Edited in every case:** invoice date and PO number (except cases that test a missing PO). Tax, discount and total-in-words are erased, and the total is reprinted as the sum of the line items. A due date, if present, is moved to 30 days after the invoice date.
 - **Never edited:** vendor name, line items, sub-total and layout.
 - **Added only where the scenario needs it:** surcharge lines, bank-change notes and injection text (Buckets C and D).
 - **Same process for all 80 cases**, so that traces of editing do not reveal which cases are fraudulent.
