@@ -5,31 +5,18 @@ Run with: uv run --env-file .env python -m mcp_odoo_server.healthcheck
 
 import os
 import sys
-import xmlrpc.client
-from typing import Any, cast
+
+from mcp_odoo_server.odoo_client import OdooClient
 
 REQUIRED_MODULES = ("account", "purchase", "stock")
 
 
 def missing_modules(url: str, db: str, user: str, password: str) -> list[str]:
     """Return the required Odoo modules that are not installed."""
-    common = xmlrpc.client.ServerProxy(f"{url}/xmlrpc/2/common")
-    uid = common.authenticate(db, user, password, {})
-    if not uid:
-        raise PermissionError(f"Odoo rejected the login for user {user!r} on database {db!r}")
-
-    models = xmlrpc.client.ServerProxy(f"{url}/xmlrpc/2/object")
-    rows = cast(
-        list[dict[str, Any]],
-        models.execute_kw(
-            db,
-            uid,
-            password,
-            "ir.module.module",
-            "search_read",
-            [[["name", "in", list(REQUIRED_MODULES)], ["state", "=", "installed"]]],
-            {"fields": ["name"]},
-        ),
+    rows = OdooClient(url, db, user, password).search_read(
+        "ir.module.module",
+        [["name", "in", list(REQUIRED_MODULES)], ["state", "=", "installed"]],
+        ["name"],
     )
     installed = {row["name"] for row in rows}
     return [name for name in REQUIRED_MODULES if name not in installed]
