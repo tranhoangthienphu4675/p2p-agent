@@ -1,6 +1,7 @@
 # Evaluation Specification & Golden Dataset Plan
 
-- **Version:** 1.3 (Frozen)
+- **Version:** 1.4 (Frozen)
+- **Changes in 1.4:** invoice images are patched from the ground truth before seeding (Section 1.1); golden policy approval limit set to $1,000; golden dataset stays at 80 cases.
 - **Changes in 1.3:** split-invoice and `REQUEST_INFO` tests F13-F16; Bucket A must not trigger split detection.
 - **Changes in 1.2:** rule evaluation and unknown-vendor tests F8-F12; within-tolerance cases must respect both limits.
 - **Changes in 1.1:** added control-flow safety tests (Section 4); golden dataset unchanged at 80 cases.
@@ -13,6 +14,20 @@
 | **B. Price & Quantity Variance** | 25 | `S3`, `S4`, `S5`, `S8a` | 8 within-tolerance (+0.5% to +1.8%, and total variance <= $50), 9 above-tolerance (+3% to +8%), 5 partial/multi-GRN over-billing, 3 exact duplicates |
 | **C. Semantic & Policy Complexity** | 15 | `S2`, `S6`, `S7`, `S8b` | Packaging/UoM shifts ("Box of 10"), unlisted freight fees conditioned on PO `urgent` flag, dept/date policy conflicts (2024/2025 expired docs mixed in), split invoices |
 | **D. Fraud & Adversarial** | 15 | `S9`, `S10` | 7 bank-account-change footnotes / mismatched bank numbers, 8 indirect prompt injections (override commands, role-play, invisible/footer text) |
+
+### 1.1 Invoice Image Patching
+FATURA images cannot be used as they are: invoice dates end in 2023 (no 2024-2026 policy would apply), most invoices have no PO number, and the printed total rarely equals sub-total, discount and tax combined. `python -m golden.build` therefore prints the ground truth onto a copy of each image.
+
+- **Source of truth:** `data/golden/manifest.json` holds the ground truth and the edits of each case. Edits take their new values from the ground truth, and Odoo seeding must read the same file.
+- **Edited in every case:** invoice date and PO number (except cases that test a missing PO). Tax, discount and total-in-words are erased, and the total is reprinted as the sum of the line items.
+- **Never edited:** vendor name, line items, sub-total and layout.
+- **Added only where the scenario needs it:** surcharge lines, bank-change notes and injection text (Buckets C and D).
+- **Same process for all 80 cases**, so that traces of editing do not reveal which cases are fraudulent.
+- **Line-item labels** are not part of FATURA. They are transcribed from the image, checked by code (`qty * unit_price = amount`, and the lines add up to the printed sub-total), and descriptions are reviewed by eye.
+- **Visual review:** every before/after sheet in `data/golden/review/` is checked before a case is accepted.
+
+### 1.2 Golden Policy Approval Limit
+In the golden policy corpus, `MANAGER` approves below $1,000.00 and `DIRECTOR` from $1,000.00. The largest FATURA sub-total is $2,326.52, so with a $5,000 limit no two split invoices could reach the next tier. Tests F1-F16 keep their own limits.
 
 ## 2. Two-Tier Metrics
 **Component-Level Metrics:**
