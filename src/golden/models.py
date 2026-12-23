@@ -82,6 +82,8 @@ class OdooState(ContractModel):
     """How the Odoo records differ from the invoice. The defaults give a clean three-way match."""
 
     vendor_bank_accounts: Annotated[list[Text], Field(min_length=1)]
+    department: Literal["PROD", "IT", "FIN"] = "FIN"
+    is_urgent: bool = False
     # Set only when the order differs from the invoice in price or unit of measure.
     po_lines: list[PoLine] | None = None
     # Received quantity per receipt and line, in order units; null means one full receipt.

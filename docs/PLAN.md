@@ -63,13 +63,13 @@
 ### PR 3: Initial FATURA Sample (10 Cases) & Reverse Seeding Script
 - [x] Select 10 representative FATURA / FATURA2 invoice pairs (image + JSON) covering S1–S5, S8a, S9 and document ground truth in `data/golden/manifest.json`.
 - [x] Implement the invoice image patching tool (`src/golden/`, `docs/05-eval-spec.md` Section 1.1).
-- [ ] Implement `scripts/seed_fatura_to_odoo.py` via Odoo XML-RPC:
+- [x] Implement `scripts/seed_fatura_to_odoo.py` via Odoo XML-RPC:
   - Create/upsert Vendors (`res.partner` with verified `bank_ids`, `vat`, `supplier_rank`, `active`).
   - Create Products & Purchase Orders (`purchase.order`, `purchase.order.line`, structured `note` tag for `department` & `is_urgent`).
   - Confirm POs and validate incoming Goods Receipts (`stock.picking` in `state='done'`, supporting partial/multi-GRN splits).
-  - Support controlled perturbations (price variance, qty short-receipt, duplicate pre-existing bill, inactive vendor, bank mismatch).
+  - Support controlled perturbations (price variance, qty short-receipt, duplicate pre-existing bill, bank mismatch; inactive vendor waits for a case that needs it).
   - Ensure script is safely re-runnable / resettable for repeatable testing.
-- [ ] Visually verify seeded Vendors, POs, and GRNs in Odoo Web UI (`localhost:8069`).
+- [x] Visually verify seeded Vendors, POs, and GRNs in Odoo Web UI (`localhost:8069`).
 
 ### PR 4: Module 2 — MCP Odoo Server (6 Tools) & Contract Tests
 - [ ] Build typed Odoo XML-RPC client (`src/mcp_odoo_server/odoo_client.py`) with timeouts and exponential backoff (`max_tool_retries = 2`).

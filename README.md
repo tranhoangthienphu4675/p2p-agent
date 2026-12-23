@@ -59,6 +59,17 @@ uv run python -m golden.export
 Cases are defined in `data/golden/manifest.json`. The images go to `data/golden/images/`, and
 before/after sheets for the visual review go to `data/golden/review/` (not committed).
 
+To create the matching vendors, orders, receipts and earlier bills in Odoo:
+
+```bash
+uv run --env-file .env python scripts/seed_fatura_to_odoo.py
+```
+
+It is safe to run again: it adds what is missing and compares every case with the manifest. Use
+`--reset` to first delete **all draft bills of the golden vendors**, for example after a test run.
+Odoo cannot delete confirmed orders and receipts, so if those change in the manifest, start over
+with `docker compose down -v`, which also deletes `agent_db`.
+
 FATURA2 is synthetic data published under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 ([source](https://zenodo.org/records/10371464)); the images here are modified. The Liberation fonts
 in `src/golden/fonts/` are under the SIL Open Font License.
@@ -67,7 +78,7 @@ in `src/golden/fonts/` are under the SIL Open Font License.
 
 ```bash
 uv run ruff check . && uv run ruff format --check .
-uv run mypy --strict src/
+uv run mypy --strict src/ scripts/
 uv run pytest
 uv run --env-file .env pytest tests/integration   # needs the Docker stack
 ```

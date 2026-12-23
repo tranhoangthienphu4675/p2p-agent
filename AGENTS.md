@@ -20,7 +20,7 @@ Before designing or editing code, read the relevant spec under `docs/`:
 
 ## Verification Harness (Run Before Claiming Task Done)
 - `ruff check . && ruff format --check .`
-- `mypy --strict src/`
+- `mypy --strict src/ scripts/`
 - `pytest` (unit + contract tests for any modified module)
 
 ## Anti-Patterns to Avoid
