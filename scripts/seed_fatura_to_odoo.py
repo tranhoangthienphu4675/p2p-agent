@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from golden.models import Case, Manifest
-from mcp_odoo_server.odoo_client import OdooClient
+from mcp_odoo_server.odoo_client import OdooClient, to_decimal
 from shared.types import format_money
 
 MANIFEST = Path(__file__).parents[1] / "data/golden/manifest.json"
@@ -244,7 +244,7 @@ def _compare(odoo: OdooClient, case: Case) -> Iterator[tuple[str, Any, Any]]:
     yield "currency", truth.currency, order["currency_id"][1]
     yield "order tag", True, order_tag(case) in order["notes"]
     total = sum((line.qty * line.unit_price for line in case.po_lines()), Decimal(0))
-    yield "order total", total, _decimal(order["amount_total"])
+    yield "order total", total, to_decimal(order["amount_total"])
 
     accounts = odoo.search_read(
         "res.partner.bank", [["partner_id", "=", vendor_id]], ["acc_number"]
@@ -271,8 +271,8 @@ def _compare(odoo: OdooClient, case: Case) -> Iterator[tuple[str, Any, Any]]:
         [
             (
                 code_of.get(row["product_id"][0]),
-                _decimal(row["product_qty"]),
-                _decimal(row["price_unit"]),
+                to_decimal(row["product_qty"]),
+                to_decimal(row["price_unit"]),
             )
             for row in order_lines
         ],
@@ -285,7 +285,7 @@ def _compare(odoo: OdooClient, case: Case) -> Iterator[tuple[str, Any, Any]]:
             [["picking_id", "=", picking["id"]], ["state", "=", "done"]],
             ["product_id", "quantity"],
         )
-        quantities = {code_of.get(m["product_id"][0]): _decimal(m["quantity"]) for m in moves}
+        quantities = {code_of.get(m["product_id"][0]): to_decimal(m["quantity"]) for m in moves}
         receipts.append([quantities.get(code, Decimal(0)) for code in codes])
     yield "receipts", case.receipts(), receipts
 
@@ -299,13 +299,8 @@ def _compare(odoo: OdooClient, case: Case) -> Iterator[tuple[str, Any, Any]]:
         [(truth.invoice_number, "draft", truth.po_number, total)]
         if case.odoo.already_billed
         else [],
-        [(b["ref"], b["state"], b["invoice_origin"], _decimal(b["amount_total"])) for b in bills],
+        [(b["ref"], b["state"], b["invoice_origin"], to_decimal(b["amount_total"])) for b in bills],
     )
-
-
-def _decimal(value: float) -> Decimal:
-    """Odoo sends amounts as floats; the shortest text form is the amount it stored."""
-    return Decimal(str(value))
 
 
 if __name__ == "__main__":

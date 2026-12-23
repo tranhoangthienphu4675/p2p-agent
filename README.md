@@ -74,6 +74,17 @@ FATURA2 is synthetic data published under [CC BY 4.0](https://creativecommons.or
 ([source](https://zenodo.org/records/10371464)); the images here are modified. The Liberation fonts
 in `src/golden/fonts/` are under the SIL Open Font License.
 
+## MCP server
+
+The agent reaches Odoo only through this server. It offers 4 read tools and 2 gated write tools
+(see `docs/03-contracts-mcp.md`) over stdio:
+
+```bash
+uv run --env-file .env python -m mcp_odoo_server.server
+```
+
+It needs a running stack. An MCP client normally starts it; run by hand, it waits for input.
+
 ## Checks
 
 ```bash
