@@ -1,6 +1,7 @@
 # Interface Contracts, Odoo Mapping & MCP Tool Specification
 
-- **Version:** 1.4 (Frozen)
+- **Version:** 1.5 (Frozen)
+- **Changes in 1.5:** format of the department and urgency tag on purchase orders (Section 1.1); the Odoo field is `notes`, not `note`.
 - **Changes in 1.4:** `place_payment_hold` works without a PO or a resolved vendor (`po_number` optional, `vendor_key` in the idempotency key); hold details stored in the new `payment_holds` table.
 - **Changes in 1.3:** `SPLIT` rule type; `approval_requests` status values and `info_notes`.
 - **Changes in 1.2:** `policy_rules` table and rule parameter schemas; `rule_ids` on `decision_records`.
@@ -12,10 +13,13 @@
 | Domain Concept | Odoo Model | Key Fields Read/Written |
 | :--- | :--- | :--- |
 | Vendor Master | `res.partner` | `id`, `name`, `vat`, `bank_ids` (`acc_number`), `supplier_rank`, `active` |
-| Purchase Order | `purchase.order` + `purchase.order.line` | `id`, `name`, `partner_id`, `state`, `currency_id`, `order_line`, `note` (carries dept & urgency metadata tag) |
+| Purchase Order | `purchase.order` + `purchase.order.line` | `id`, `name`, `partner_id`, `state`, `currency_id`, `order_line`, `notes` (carries dept & urgency metadata tag, Section 1.1) |
 | Goods Receipt (GRN) | `stock.picking` + `stock.move` | `id`, `name`, `origin` (PO ref), `picking_type_code='incoming'`, `state='done'`, `move_ids` (`product_id`, `quantity`) |
 | Vendor Bill | `account.move` (`move_type='in_invoice'`) | `id`, `name`, `ref` (vendor invoice number), `partner_id`, `invoice_origin`, `state` (`draft` only), `amount_total`, `invoice_line_ids` |
 | Hold / Dispute Note | `mail.message` (chatter) + `mail.activity` | Posted onto linked `purchase.order` (and draft bill if present) with structured risk code and audit link |
+
+### 1.1 Purchase Order Tag
+`purchase.order.notes` contains the text `department=<PROD|IT|FIN>; is_urgent=<true|false>`, for example `department=FIN; is_urgent=false`. Odoo stores the field as HTML, so readers must search for the tag inside the markup.
 
 ## 2. MCP Tool Catalog (6 Tools Only)
 ### Read-Only Tools (Autonomous)
