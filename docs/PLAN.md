@@ -72,17 +72,17 @@
 - [x] Visually verify seeded Vendors, POs, and GRNs in Odoo Web UI (`localhost:8069`).
 
 ### PR 4: Module 2 — MCP Odoo Server (6 Tools) & Contract Tests
-- [ ] Build typed Odoo XML-RPC client (`src/mcp_odoo_server/odoo_client.py`) with timeouts and exponential backoff (`max_tool_retries = 2`).
-- [ ] Implement 4 autonomous Read tools:
+- [x] Build typed Odoo XML-RPC client (`src/mcp_odoo_server/odoo_client.py`) with timeouts and exponential backoff (`max_tool_retries = 2`).
+- [x] Implement 4 autonomous Read tools:
   - `get_vendor_profile`
   - `get_purchase_order`
   - `list_goods_receipts`
   - `list_existing_bills` (supporting `po_number=None` for vendor-wide duplicate & split checks)
-- [ ] Implement 2 strictly gated Write tools:
+- [x] Implement 2 strictly gated Write tools:
   - `create_draft_vendor_bill`: recompute canonical `payload_hash`, verify `decision_records` (`AUTO_APPROVED`) or `approval_requests` (`APPROVE` + write-authorizing `hitl_reason`) in `agent_db`, enforce `idempotency_records`, create Odoo `account.move` strictly in `state='draft'`.
   - `place_payment_hold`: enforce `idempotency_records`, post chatter `mail.message` + `mail.activity` on `purchase.order` when PO exists, and persist hold record in `agent_db.payment_holds`.
-- [ ] Implement all 7 standard error codes (`VENDOR_NOT_FOUND`, `PO_NOT_FOUND`, `INVALID_AMOUNT_FORMAT`, `IDEMPOTENCY_CONFLICT`, `POLICY_GATE_DENIED`, `ODOO_RPC_TIMEOUT`, `ODOO_RPC_ERROR`).
-- [ ] Write unit + live integration tests (`tests/unit/test_mcp_contracts.py`, `tests/integration/test_odoo_mcp.py`), explicitly passing **F4** (non-write HITL approval rejected), **F6** (modified lines rejected via `payload_hash`), and concurrent idempotency replay (`replayed=true`).
+- [x] Implement all 7 standard error codes (`VENDOR_NOT_FOUND`, `PO_NOT_FOUND`, `INVALID_AMOUNT_FORMAT`, `IDEMPOTENCY_CONFLICT`, `POLICY_GATE_DENIED`, `ODOO_RPC_TIMEOUT`, `ODOO_RPC_ERROR`).
+- [x] Write unit + live integration tests (`tests/unit/test_mcp_contracts.py`, `tests/integration/test_odoo_mcp.py`), explicitly passing **F4** (non-write HITL approval rejected), **F6** (modified lines rejected via `payload_hash`), and concurrent idempotency replay (`replayed=true`).
 
 **G1 Exit Gate:** `docker compose up` healthy + 10 seeded cases visible in Odoo + all 6 MCP tools & contract tests green + `ruff`/`mypy`/`pytest` green.
 

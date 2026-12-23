@@ -10,8 +10,14 @@ class FakeProxy:
     uid: int | bool = 2
     installed: tuple[str, ...] = ()
 
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, transport: Any = None) -> None:
         self.url = url
+
+    def __enter__(self) -> "FakeProxy":
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        pass
 
     def authenticate(self, *args: Any) -> int | bool:
         return self.uid

@@ -4,7 +4,14 @@ import re
 from decimal import Decimal
 from typing import Annotated, Any
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, PlainSerializer, WithJsonSchema
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    PlainSerializer,
+    WithJsonSchema,
+    field_validator,
+)
 
 _DECIMAL_STRING = r"^-?[0-9]+(\.[0-9]+)?$"
 
@@ -40,3 +47,33 @@ Money = Annotated[
     PlainSerializer(format_money, return_type=str, when_used="json"),
     WithJsonSchema({"type": "string", "pattern": _DECIMAL_STRING}),
 ]
+
+
+def _check_amount(value: Any) -> Decimal:
+    """An amount for Odoo, which stores two decimals and would silently round more."""
+    try:
+        amount = _parse_money(value)
+    except ValueError as error:
+        raise ValueError(f"INVALID_AMOUNT_FORMAT: {error}") from error
+    if amount < 0 or amount != round(amount, 2):
+        raise ValueError("INVALID_AMOUNT_FORMAT: amounts are not negative, with at most 2 decimals")
+    return amount
+
+
+Amount = Annotated[Money, BeforeValidator(_check_amount)]
+
+
+class BillLine(ContractModel):
+    """One line of a vendor bill, in the unit of measure of its order line."""
+
+    line_id: int | None  # null only for an approved surcharge
+    description: str
+    qty: Amount
+    unit_price: Amount
+
+    @field_validator("qty")
+    @classmethod
+    def _check_qty(cls, value: Decimal) -> Decimal:
+        if value == 0:
+            raise ValueError("INVALID_AMOUNT_FORMAT: qty must be above zero")
+        return value
