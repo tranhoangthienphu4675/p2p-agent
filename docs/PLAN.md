@@ -28,11 +28,11 @@
 - [x] Freeze `docs/04-threat-model.md` v1.3 (T1–T8 security & operational controls).
 - [x] Freeze `docs/05-eval-spec.md` v1.3 (80-case FATURA stratification, 4 ablations, `F1–F16` control-flow & policy rule tests).
 - [x] Freeze `docs/adr/ADR-001.md`, `AGENTS.md`, and `CLAUDE.md`.
-- [ ] **G0 Final Patch (5 min before G1):**
+- [x] **G0 Final Patch (5 min before G1):**
   - [x] Make `po_number: str | None = None` in `place_payment_hold` (`docs/03-contracts-mcp.md`) so early `HOLD_SECURITY` / fake-PO `HOLD_FRAUD` calls persist safely in `agent_db`.
   - [x] Allow `vendor_key` fallback to `thread_id` in `place_payment_hold` idempotency key when `vendor_id` is unresolved.
   - [x] Sync `AGENTS.md` with `policy_rules` read-only runtime law.
-  - [ ] Commit & tag `g0-spec-freeze`, then branch `feat/g1-infra-mcp`.
+  - [x] Commit & tag `g0-spec-freeze`, then branch `feat/g1-infra-mcp`.
 
 ---
 
@@ -93,18 +93,18 @@
 **Target Duration:** 2 weeks | **Focus:** ~80% of AI Engineering depth
 
 ### PR 5: Module 3 — Deterministic Matching, Policy Evaluation & Split Detection (`src/agent/matching.py`)
-- [ ] Implement `PRE_MATCH_SAFETY_CHECK` (pure Python, run all checks then branch by priority):
+- [x] Implement `PRE_MATCH_SAFETY_CHECK` (pure Python, run all checks then branch by priority):
   1. Bank account mismatch / bank-change note / invoice vendor != PO vendor -> `ESCALATED_FRAUD`
   2. Normalized `invoice_ref` duplicate for vendor on any PO -> `REJECTED_DUPLICATE`
   3. `VENDOR_NOT_FOUND` -> `VENDOR_INACTIVE` -> `MISSING_PO` -> `HITL_PAUSE`
   4. Handle `bank_check = NOT_PRESENT` audit logging when no bank appears on invoice.
-- [ ] Implement `DETERMINISTIC_MATCH`: exact `Decimal` math, multi-GRN quantity aggregation, qty over-billing -> `PENDING_DISPUTE`, unrounded cross-multiplied comparisons (`abs(inv - po) * 100 <= max_pct * po`), zero-price PO guard.
-- [ ] Implement `evaluate_policy` reading strictly from `policy_rules`:
+- [x] Implement `DETERMINISTIC_MATCH`: exact `Decimal` math, multi-GRN quantity aggregation, qty over-billing -> `PENDING_DISPUTE`, unrounded cross-multiplied comparisons (`abs(inv - po) * 100 <= max_pct * po`), zero-price PO guard.
+- [x] Implement `evaluate_policy` reading strictly from `policy_rules`:
   - `TOLERANCE` (per-line % AND sum of absolute line variances; no negative/positive offsetting)
   - `SURCHARGE` (type, `max_amount`, `requires_urgent`; excluded from price variance)
   - `APPROVAL_MATRIX` (`min_amount <= total < max_amount`, using combined total when split flag set)
-- [ ] Implement `SPLIT` detection (`window_days` inclusive across vendor's non-cancelled bills on any PO).
-- [ ] Write thorough property & unit tests covering **F1, F2, F7, F8, F9, F10, F12, F13, F14** + float edge cases.
+- [x] Implement `SPLIT` detection (`window_days` inclusive across vendor's non-cancelled bills on any PO).
+- [x] Write thorough property & unit tests covering **F1, F2, F7-F14** + float edge cases.
 
 ### PR 6: Policy Corpus, Ingestion & Module 4 — Advanced Policy RAG (`src/agent/rag.py`)
 - [ ] Author realistic policy documents in `data/policies/` adapted from Stanford Ch. 5.1.1 / Open University formats:

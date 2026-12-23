@@ -19,8 +19,11 @@ from mcp import Client
 from mcp_types import CallToolResult
 from seed_fatura_to_odoo import MANIFEST, product_codes, seed_case
 
+from agent.matching import match_invoice
+from agent.models import InvoiceHeader, InvoiceLine, MatchResult
 from golden.models import Case, Manifest
 from mcp_odoo_server.odoo_client import OdooClient
+from mcp_odoo_server.schemas import GoodsReceipts, PurchaseOrder
 from mcp_odoo_server.server import build_server
 from shared.hashing import bill_payload_hash, idempotency_key
 from shared.types import BillLine
@@ -75,6 +78,9 @@ def test_read_tools_return_the_golden_case(odoo: OdooClient, case: Case) -> None
     ] == [
         (code, line.description, ordered.qty, ordered.unit_price)
         for code, line, ordered in zip(codes, truth.lines, case.po_lines(), strict=True)
+    ]
+    assert [Decimal(line["qty_invoiced"]) for line in order["lines"]] == [
+        ordered.qty if case.odoo.already_billed else 0 for ordered in case.po_lines()
     ]
 
     receipts = call(odoo, "list_goods_receipts", po_number=truth.po_number)["receipts"]
@@ -285,6 +291,39 @@ def test_auto_approved_bill_is_created_as_an_untaxed_draft(invoice: Invoice) -> 
     assert bill["invoice_origin"] == CLEAN.truth.po_number
     assert "Clean match &lt;b&gt;" in bill["narration"]
     assert "DOC-1 clause 2" in bill["narration"]
+
+
+def test_goods_cannot_be_billed_again_under_another_number(invoice: Invoice) -> None:
+    def match_again() -> MatchResult:
+        """The invoice of case-001 under a new number."""
+        number = invoice.order["po_number"]
+        order = PurchaseOrder.model_validate(
+            call(invoice.odoo, "get_purchase_order", po_number=number)
+        )
+        receipts = GoodsReceipts.model_validate(
+            call(invoice.odoo, "list_goods_receipts", po_number=number)
+        )
+        header = InvoiceHeader(
+            invoice_ref=f"{invoice.ref}-B",
+            invoice_date=CLEAN.truth.invoice_date,
+            currency=CLEAN.truth.currency,
+            total_amount=CLEAN.truth.total_amount,
+            bank_account=None,
+            bank_change_note=False,
+        )
+        lines = [
+            InvoiceLine(line_id=line.line_id, qty=line.qty_ordered, unit_price=line.unit_price)
+            for line in order.lines
+        ]
+        return match_invoice(header, lines, [], order, receipts, [], [])
+
+    assert match_again().overbilled == []
+    arguments = invoice.arguments()
+    record_auto_approval(invoice, arguments)
+    bill_id = create(invoice, arguments)["bill_id"]
+    assert match_again().decision == "PENDING_DISPUTE"
+    invoice.odoo.execute("account.move", "write", [bill_id], {"state": "cancel"})
+    assert match_again().overbilled == []
 
 
 def test_no_approval(invoice: Invoice) -> None:

@@ -2,7 +2,7 @@
 
 import re
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -12,6 +12,18 @@ from pydantic import (
     WithJsonSchema,
     field_validator,
 )
+
+Decision = Literal[
+    "AUTO_APPROVED", "PENDING_APPROVAL", "PENDING_DISPUTE", "ESCALATED_FRAUD", "REJECTED_DUPLICATE"
+]
+HitlReason = Literal[
+    "LINE_MAPPING_CONFIRM",
+    "MISSING_PO",
+    "VENDOR_NOT_FOUND",
+    "VENDOR_INACTIVE",
+    "VARIANCE_APPROVAL",
+    "INSUFFICIENT_POLICY_EVIDENCE",
+]
 
 _DECIMAL_STRING = r"^-?[0-9]+(\.[0-9]+)?$"
 
