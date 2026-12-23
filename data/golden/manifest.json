@@ -1,0 +1,29 @@
+{
+  "cases": [
+    {
+      "case_id": "case-001",
+      "source": "train/3507",
+      "truth": {
+        "vendor_name": "Bailey Group",
+        "invoice_number": "5Y3M7d-590",
+        "invoice_date": "2026-01-18",
+        "po_number": "PO-2026-0001",
+        "currency": "USD",
+        "lines": [
+          {"sku": "572372", "description": "Speak cultural.", "qty": "4.00", "unit_price": "5.86", "amount": "23.44"},
+          {"sku": "060387", "description": "Apply student card.", "qty": "6.00", "unit_price": "95.87", "amount": "575.22"},
+          {"sku": "490537", "description": "Economy people.", "qty": "3.00", "unit_price": "9.84", "amount": "29.52"},
+          {"sku": "477174", "description": "Human suggest tree.", "qty": "1.00", "unit_price": "49.27", "amount": "49.27"}
+        ],
+        "total_amount": "677.45"
+      },
+      "edits": [
+        {"old_text": "Date: 18-Jan-1999", "new_text": "Date: {invoice_date}", "bold": false},
+        {"old_text": "PO Number :84", "new_text": "PO Number :{po_number}", "bold": true},
+        {"old_text": "TAX:VAT (3.49%):  23.66 USD", "new_text": null, "bold": true},
+        {"old_text": "BALANCE DUE : 677.33 USD", "new_text": "BALANCE DUE : {total_amount} USD", "bold": true},
+        {"old_text": "Total in words:  six hundred and seventy--seven point three three", "new_text": null, "bold": true}
+      ]
+    }
+  ]
+}
