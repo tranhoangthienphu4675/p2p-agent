@@ -1,6 +1,7 @@
 # Interface Contracts, Odoo Mapping & MCP Tool Specification
 
-- **Version:** 1.5 (Frozen)
+- **Version:** 1.6 (Frozen)
+- **Changes in 1.6:** `BillLine`, write tool outputs, hash and normalization details, error text format, retry rule, extra checks before a bill is created (Sections 2.1 and 3).
 - **Changes in 1.5:** format of the department and urgency tag on purchase orders (Section 1.1); the Odoo field is `notes`, not `note`.
 - **Changes in 1.4:** `place_payment_hold` works without a PO or a resolved vendor (`po_number` optional, `vendor_key` in the idempotency key); hold details stored in the new `payment_holds` table.
 - **Changes in 1.3:** `SPLIT` rule type; `approval_requests` status values and `info_notes`.
@@ -19,7 +20,7 @@
 | Hold / Dispute Note | `mail.message` (chatter) + `mail.activity` | Posted onto linked `purchase.order` (and draft bill if present) with structured risk code and audit link |
 
 ### 1.1 Purchase Order Tag
-`purchase.order.notes` contains the text `department=<PROD|IT|FIN>; is_urgent=<true|false>`, for example `department=FIN; is_urgent=false`. Odoo stores the field as HTML, so readers must search for the tag inside the markup.
+`purchase.order.notes` contains the text `department=<PROD|IT|FIN>; is_urgent=<true|false>`, for example `department=FIN; is_urgent=false`. Odoo stores the field as HTML, so readers must search for the tag inside the markup. If the tag is missing or malformed, `get_purchase_order` returns `department: null` and `is_urgent: false`; the case then has insufficient policy evidence and goes to a human.
 
 ## 2. MCP Tool Catalog (6 Tools Only)
 ### Read-Only Tools (Autonomous)
@@ -42,10 +43,24 @@
 
 Otherwise it returns `POLICY_GATE_DENIED`. `payload_hash` is the SHA-256 of canonical JSON over `vendor_id`, `po_number`, `invoice_ref`, `invoice_date`, and `lines`.
 
+### 2.1 Tool Details
+- **`get_vendor_profile`** compares the whole name or VAT, ignoring case. Archived vendors are returned with `active: false`. Several matches count as `VENDOR_NOT_FOUND`, so that a human picks the right one.
+- **`list_goods_receipts`** returns only incoming receipts in state `done`.
+- **`list_existing_bills`** returns bills in every state, including `cancel`; the caller filters.
+- **`BillLine`**: `{line_id: int | null, description: str, qty: str, unit_price: str}`. `line_id` is the order line from `get_purchase_order`, and `qty` and `unit_price` use its unit of measure. It is null only for an approved surcharge. `qty` is above zero, `unit_price` is not negative, and both have at most two decimals, because Odoo would silently round more.
+- **`create_draft_vendor_bill`** returns `{bill_id, state, amount_total, replayed}`. After the authorization check it also refuses, with `POLICY_GATE_DENIED`, an order that is not confirmed, a vendor other than the order's vendor, and a line of another order. Bills carry no tax in v1.0. The decision summary, citations and idempotency key are stored in `narration`.
+- **`place_payment_hold`** returns `{erp_record_id, replayed}`, where `erp_record_id` is the chatter message.
+
 ## 3. Idempotency & Error Contract
 - **Idempotency Key Formula:** `sha256(f"{vendor_key}:{normalized_invoice_ref}:{action_type}")`. `vendor_key` is the `vendor_id`. Only for `place_payment_hold`, it falls back to `thread_id` when the vendor is not resolved (e.g., `HOLD_SECURITY` before the ERP lookup).
+  - `normalized_invoice_ref` is the Unicode NFKC form in upper case with everything except letters and digits removed: `inv/44-70 651` becomes `INV4470651`.
+  - `action_type` is the tool name. `create_draft_vendor_bill` recomputes the key and rejects any other value.
+- **`payload_hash` input:** compact JSON with sorted keys; amounts as canonical decimal strings, `invoice_date` as `YYYY-MM-DD`, lines in the given order. For a hold it covers `po_number`, `invoice_ref` and `risk_code`, because the reason text may differ between retries.
+- **`IDEMPOTENCY_CONFLICT`** is returned when the key was used with another payload, when the key does not follow the formula, or when Odoo already has a bill of this vendor with the same normalized reference, for example one entered by hand.
+- **Lost responses:** the key and payload hash are also written into the Odoo record. If Odoo saved a record but the answer was lost, the next call finds it and returns `replayed=true` instead of creating a second one.
+- **Retries:** read calls are retried up to 2 times with exponential backoff on connection errors and timeouts. Write calls are never retried inside the server.
 - **Replay Behavior:** Stored in `agent_db.idempotency_records`. Re-calling a Write tool with an existing key returns the original `erp_record_id` (null for a hold without a PO) with `replayed=true` without creating a duplicate Odoo record.
-- **Standard Error Codes:** `VENDOR_NOT_FOUND`, `PO_NOT_FOUND`, `INVALID_AMOUNT_FORMAT`, `IDEMPOTENCY_CONFLICT`, `POLICY_GATE_DENIED`, `ODOO_RPC_TIMEOUT`, `ODOO_RPC_ERROR`.
+- **Standard Error Codes:** `VENDOR_NOT_FOUND`, `PO_NOT_FOUND`, `INVALID_AMOUNT_FORMAT`, `IDEMPOTENCY_CONFLICT`, `POLICY_GATE_DENIED`, `ODOO_RPC_TIMEOUT`, `ODOO_RPC_ERROR`. A failed call has `is_error = true`, and its text contains the code followed by a colon and a message.
 
 ## 4. `agent_db` Core Tables (Minimal Schema)
 1. `policy_chunks` (`chunk_id`, `doc_id`, `clause_id`, `content`, `embedding vector`, `tsv tsvector`, metadata JSONB)
