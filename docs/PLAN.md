@@ -123,7 +123,7 @@
   - Corrective RAG loop (max 2 attempts, max 1 LLM query rewrite per invoice across missing `policy_type`s).
   - Governing rule resolution (prefer department over `ALL`; require exactly 1 rule AND its `clause_id` present in `Context@5` -> test **F11**).
   - Verbatim citation contract + grounding verification.
-- [ ] Write RAG unit & retrieval tests (zero expired leakage, table integrity, dept override).
+- [x] Write RAG unit & retrieval tests (zero expired leakage, table integrity, dept override, Recall@5 of 20 free questions).
 
 ### PR 7: `ModelProvider` Abstraction & Module 1 — Extractor & Normalizer
 - [ ] Implement `src/agent/providers.py` defining `ModelProvider` interface (`extract_structured`, `normalize_items`, `rewrite_query`, `synthesize_brief`, `verify_grounding`) with token & latency accounting:
