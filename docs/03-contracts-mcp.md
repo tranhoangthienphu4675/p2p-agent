@@ -1,6 +1,7 @@
 # Interface Contracts, Odoo Mapping & MCP Tool Specification
 
-- **Version:** 1.7 (Frozen)
+- **Version:** 1.8 (Frozen)
+- **Changes in 1.8:** format of the policy documents (Section 4.1); `policy_chunks` holds one row per clause with a 384-dimension vector and no vector index.
 - **Changes in 1.7:** `qty_invoiced` on purchase order lines (Section 2.1); approval tiers must start at zero and have no gaps (Section 4).
 - **Changes in 1.6:** `BillLine`, write tool outputs, hash and normalization details, error text format, retry rule, extra checks before a bill is created (Sections 2.1 and 3).
 - **Changes in 1.5:** format of the department and urgency tag on purchase orders (Section 1.1); the Odoo field is `notes`, not `note`.
@@ -65,7 +66,7 @@ Otherwise it returns `POLICY_GATE_DENIED`. `payload_hash` is the SHA-256 of cano
 - **Standard Error Codes:** `VENDOR_NOT_FOUND`, `PO_NOT_FOUND`, `INVALID_AMOUNT_FORMAT`, `IDEMPOTENCY_CONFLICT`, `POLICY_GATE_DENIED`, `ODOO_RPC_TIMEOUT`, `ODOO_RPC_ERROR`. A failed call has `is_error = true`, and its text contains the code followed by a colon and a message.
 
 ## 4. `agent_db` Core Tables (Minimal Schema)
-1. `policy_chunks` (`chunk_id`, `doc_id`, `clause_id`, `content`, `embedding vector`, `tsv tsvector`, metadata JSONB)
+1. `policy_chunks` (`chunk_id PK`, `doc_id`, `clause_id`, `content`, `embedding vector(384)`, `tsv tsvector`, metadata JSONB) — one row per clause, `chunk_id` is `<doc_id>:<clause_id>`; written only by policy ingestion, read-only at runtime. There is no vector index: the hard filter leaves few rows, and an approximate index is searched before the filter, so it could miss a clause.
 2. `idempotency_records` (`idempotency_key PK`, `action_type`, `erp_record_id`, `payload_hash`, `created_at`)
 3. `approval_requests` (`approval_id PK`, `thread_id` indexed, `hitl_reason`, `payload_hash` (null for reasons that do not authorize a write), `invoice_ref`, `po_number` (nullable), `required_role`, `status` (`PENDING` | `INFO_REQUESTED` | `DECIDED`), `info_notes JSONB`, `brief_json`, `decision`, `decided_by`, `decided_at`). One thread may have several rows over time, but at most one not yet `DECIDED`.
 4. `audit_logs` (`event_id`, `thread_id`, `step_name`, `actor`, `input_digest`, `output_json`, `tokens_in`, `tokens_out`, `latency_ms`, `created_at` — append-only)
@@ -84,3 +85,12 @@ Amounts and percentages are decimal strings; `window_days` is a positive integer
 | `SPLIT` | `{"window_days": 7}` |
 
 Values above are examples; real values come from `data/policies/`. `FRAUD` clauses have no rule row because fraud signals always escalate.
+
+### 4.1 Policy Documents
+Each file in `data/policies/` is one document. `scripts/ingest_policies.py` replaces the whole content of `policy_chunks` and `policy_rules` in one transaction, or changes nothing if any file is invalid.
+- **Front matter** (YAML): `doc_id`, `title`, `version`, `department`, `status`, `effective_from`, `effective_to`. All clauses and rules of the document take these values; a rule block cannot override them.
+- **Headings:** `# <title>`, then sections `## <n>. <name>`, then clauses `### <clause_id> <name>`. All text belongs to a clause; text anywhere else fails the ingestion.
+- **Rule block:** a clause has at most one fenced `yaml` block, either `rule_id`, `rule_type` and `params`, or only `policy_type: FRAUD`. The block is not part of the stored `content`, so citations quote the text only.
+- **Number check:** every number in `params` must appear in the text of its clause.
+- **Chunk metadata:** `title`, `section` (the parent heading), `version`, `department`, `status`, `effective_from`, `effective_to` and `policy_type`. `policy_type` is null for a clause without a block, such as the purpose of the policy.
+- **Length:** a clause must fit into the embedding model (512 tokens), because the model would silently ignore the rest.
