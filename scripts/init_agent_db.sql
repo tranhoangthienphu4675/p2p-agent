@@ -5,13 +5,14 @@ SET client_min_messages = warning;
 
 BEGIN;
 
--- The vector column has no dimension, and so no index, until an embedding model is chosen.
+-- 384 is the size of the embedding model (src/agent/rag.py). There is no vector index on purpose:
+-- an approximate index is searched before the policy filter, so it could miss a clause.
 CREATE TABLE IF NOT EXISTS policy_chunks (
     chunk_id   text PRIMARY KEY,
     doc_id     text NOT NULL,
     clause_id  text NOT NULL,
     content    text NOT NULL,
-    embedding  vector NOT NULL,
+    embedding  vector(384) NOT NULL,
     tsv        tsvector GENERATED ALWAYS AS (to_tsvector('english', content)) STORED,
     metadata   jsonb NOT NULL
 );

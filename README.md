@@ -74,6 +74,18 @@ FATURA2 is synthetic data published under [CC BY 4.0](https://creativecommons.or
 ([source](https://zenodo.org/records/10371464)); the images here are modified. The Liberation fonts
 in `src/golden/fonts/` are under the SIL Open Font License.
 
+## Policies
+
+The policy documents are in `data/policies/` (format: `docs/03-contracts-mcp.md`, Section 4.1). After
+a change, load them into `agent_db`:
+
+```bash
+uv run --env-file .env python scripts/ingest_policies.py
+```
+
+This replaces the stored policies. The first run downloads the embedding model (about 70 MB) to
+`~/.cache/fastembed`; after that it works offline.
+
 ## MCP server
 
 The agent reaches Odoo only through this server. It offers 4 read tools and 2 gated write tools

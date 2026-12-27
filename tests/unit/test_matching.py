@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from ingest_policies import POLICIES, read_corpus
 from pydantic import TypeAdapter, ValidationError
 
 from agent.matching import check_safety, evaluate_policy, governing_rule, match_invoice
@@ -697,7 +698,7 @@ def test_invalid_tiers(limits: list[tuple[str, str | None]]) -> None:
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.case_id)
 def test_golden_case(case: Case) -> None:
-    """From the ground truth, with the golden policy: 2%, $50 and a MANAGER limit of $1,000."""
+    """From the ground truth, with the rules of data/policies."""
     truth, pairs = case.truth, list(zip(case.truth.lines, case.po_lines(), strict=True))
     invoice = InvoiceHeader(
         invoice_ref=truth.invoice_number,
@@ -719,7 +720,7 @@ def test_golden_case(case: Case) -> None:
         assert (safety.decision, safety.hitl_reason) == (case.decision, case.hitl_reason)
         return
 
-    rules = [TOLERANCE, SPLIT, matrix("1000.00")]
+    rules = [clause.rule for clause in read_corpus(POLICIES) if clause.rule]
     lines = [
         InvoiceLine(
             line_id=number,

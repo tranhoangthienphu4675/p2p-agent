@@ -1,6 +1,6 @@
 # Execution Plan & Task Roadmap (`p2p-agent` v1.0)
 
-- **Aligned Spec Version:** `v1.3` (`docs/01-prd.md` through `docs/05-eval-spec.md`, `AGENTS.md`)
+- **Aligned Spec Versions:** PRD 1.1, RFC 1.5, contracts 1.8, threat model 1.3, eval spec 1.4
 - **Workflow:** Spec-Driven Development — 1 PR per milestone, verified by `ruff`, `mypy --strict src/`, and `pytest` before merge.
 - **Role Split:** Tech Lead (design, PR review, ground-truth audit) + Coding Agent (implementation per spec).
 
@@ -51,7 +51,7 @@
 - [x] Write `docker-compose.yml` running `odoo:18.0` and `pgvector/pgvector:pg16` with isolated volumes and healthchecks.
 - [x] Write Postgres init script creating two logically isolated databases: `odoo_db` and `agent_db` (with `CREATE EXTENSION vector;`).
 - [x] Write SQL migration (`scripts/init_agent_db.sql`) for all `agent_db` tables per `docs/03-contracts-mcp.md` v1.4:
-  - `policy_chunks` (with `tsvector` index; the `vector` index waits for the embedding model choice in PR 6)
+  - `policy_chunks` (with `tsvector` index; no `vector` index, see `docs/03-contracts-mcp.md` Section 4)
   - `policy_rules` (read-only at runtime)
   - `idempotency_records`
   - `approval_requests` (`PENDING | INFO_REQUESTED | DECIDED`, `info_notes JSONB`, partial unique index: at most 1 non-`DECIDED` row per `thread_id`)
@@ -107,12 +107,12 @@
 - [x] Write thorough property & unit tests covering **F1, F2, F7-F14** + float edge cases.
 
 ### PR 6: Policy Corpus, Ingestion & Module 4 — Advanced Policy RAG (`src/agent/rag.py`)
-- [ ] Author realistic policy documents in `data/policies/` adapted from Stanford Ch. 5.1.1 / Open University formats:
+- [x] Author realistic policy documents in `data/policies/` adapted from Stanford Ch. 5.1.1 / Open University formats:
   - Active 2026 General Procurement Policy (Tolerance, Surcharge, Split, Fraud, Approval Matrix table)
   - Active 2026 Department Addenda (`IT`, `PROD`) with stricter rules
   - Expired 2024 & 2025 Policies (intentionally conflicting tolerances, `status='EXPIRED'`)
   - Embedded human-written YAML rule block next to every decision clause.
-- [ ] Build ingestion script (`scripts/ingest_policies.py`):
+- [x] Build ingestion script (`scripts/ingest_policies.py`):
   - Structure-aware chunking preserving headings and complete Markdown tables (never split mid-row) + parent-section reference.
   - Validate YAML rule blocks with Pydantic; fail ingestion if any number in YAML does not appear in the clause text.
   - Populate `policy_chunks` (embeddings + `tsvector` + metadata) and `policy_rules`.
