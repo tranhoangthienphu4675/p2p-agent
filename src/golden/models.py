@@ -7,21 +7,10 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, StringConstraints, model_validator
 
-from shared.types import ContractModel, Money, format_money
+from shared.types import ContractModel, Decision, HitlReason, Money, format_money
 
 Text = Annotated[str, StringConstraints(min_length=1)]
 Scenario = Literal["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8a", "S8b", "S9", "S10"]
-Decision = Literal[
-    "AUTO_APPROVED", "PENDING_APPROVAL", "PENDING_DISPUTE", "ESCALATED_FRAUD", "REJECTED_DUPLICATE"
-]
-HitlReason = Literal[
-    "LINE_MAPPING_CONFIRM",
-    "MISSING_PO",
-    "VENDOR_NOT_FOUND",
-    "VENDOR_INACTIVE",
-    "VARIANCE_APPROVAL",
-    "INSUFFICIENT_POLICY_EVIDENCE",
-]
 
 
 class InvoiceLine(ContractModel):

@@ -29,6 +29,7 @@ class PurchaseOrderLine(ContractModel):
     name: str
     uom: str
     qty_ordered: Money
+    qty_invoiced: Money  # on draft and posted bills, less credit notes
     unit_price: Money
 
 

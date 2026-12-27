@@ -1,6 +1,7 @@
 # System RFC: Architecture, Advanced RAG & Stateful Orchestration
 
-- **Version:** 1.3 (Frozen)
+- **Version:** 1.4 (Frozen)
+- **Changes in 1.4:** details of matching and policy evaluation (Section 2.3).
 - **Changes in 1.3:** split-invoice detection (Section 2.2) and `REQUEST_INFO` flow (Section 3.3).
 - **Changes in 1.2:** structured policy rules evaluated in code (Section 2.1); `VENDOR_NOT_FOUND` HITL reason.
 - **Changes in 1.1:** split safety checks from line matching, typed `hitl_reason`, pre-write guard, revised step limits.
@@ -51,6 +52,14 @@ Pure Python in `src/agent/matching.py`, using the governing `SPLIT` and `APPROVA
 
 If either rule is missing or ambiguous, route to `POLICY_RAG`, which ends in `INSUFFICIENT_POLICY_EVIDENCE`. The brief lists the related bills. Known limitation: vendors with frequent legitimate invoices may be flagged; tune `window_days` in the policy, not in code.
 
+### 2.3 Matching Details
+- **Quantities** are compared per product, because receipts name the product and not the order line: all invoice lines of a product, plus the quantity on earlier bills (`qty_invoiced`, at least zero), against all its done receipts. Otherwise the same goods could be billed again under a new invoice number. Receipts in another unit than the order, or without a SKU, do not count, so the invoice ends in `HOLD_DISPUTE`.
+- **Printed total:** line amounts are rounded to cents with `ROUND_HALF_UP`, then added up with the surcharges. If the printed total differs, the invoice is not an exact match and `evaluate_policy` returns `VARIANCE_APPROVAL`. The higher of the two totals selects the approval tier.
+- **Surcharges** of one type are added up before the comparison with `max_amount`. The governing `SURCHARGE` rule is chosen among the rules of that surcharge type; if there is none, the result is `INSUFFICIENT_POLICY_EVIDENCE`.
+- **Required rule types in `POLICY_RAG`:** always `APPROVAL_MATRIX`; `TOLERANCE` with a price variance; `SURCHARGE` with a surcharge; `SPLIT` with a split flag or if the split check had no rules.
+- **Clause identity:** the evidence check compares `doc_id` and `clause_id`, because an addendum may reuse the clause numbers of the general policy.
+- **Split detection** counts vendor bills without an invoice date as inside the window.
+
 ## 3. State Graph & HITL Transitions
 Execution flows strictly as deterministic edges with bounded LLM nodes:
 1. `INGEST_EXTRACT` -> Parse invoice (untrusted text isolated) + run injection pre-screen. If high-confidence injection -> branch to `HOLD_SECURITY` (`ESCALATED_FRAUD`).
@@ -62,7 +71,7 @@ Execution flows strictly as deterministic edges with bounded LLM nodes:
    - No hit -> set `safety_checks_passed = True`. If the invoice shows no bank account, record `bank_check = NOT_PRESENT` in the audit log and continue.
 4. `NORMALIZE_LINES` -> Semantic mapping & UoM conversion against PO lines. If line mapping confidence < `0.85` -> `HITL_PAUSE` (`LINE_MAPPING_CONFIRM`).
 5. `DETERMINISTIC_MATCH` -> Pure Python `Decimal` matching of lines and totals, evaluated in this order; sets `match_completed = True`:
-   - Quantity billed > sum(done GRNs) -> `HOLD_DISPUTE` (`PENDING_DISPUTE`).
+   - Quantity billed, including earlier bills > sum(done GRNs) -> `HOLD_DISPUTE` (`PENDING_DISPUTE`).
    - Variance/surcharge/split flag -> `POLICY_RAG`.
    - Exact match (variance == 0, no extra fee, no split flag) -> `WRITE_DRAFT_BILL` (`AUTO_APPROVED`).
 6. `POLICY_RAG` -> Retrieve governing clauses, then call `evaluate_policy` (Section 2.1).

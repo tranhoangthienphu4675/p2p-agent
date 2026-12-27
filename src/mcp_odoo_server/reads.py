@@ -62,7 +62,7 @@ def get_purchase_order(odoo: OdooClient, po_number: str) -> PurchaseOrder:
     lines = odoo.search_read(
         "purchase.order.line",
         [["order_id", "=", order["id"]], ["display_type", "=", False]],
-        ["name", "product_id", "product_uom", "product_qty", "price_unit"],
+        ["name", "product_id", "product_uom", "product_qty", "qty_invoiced", "price_unit"],
         order="sequence, id",
     )
     skus = _skus(odoo, lines)
@@ -83,6 +83,7 @@ def get_purchase_order(odoo: OdooClient, po_number: str) -> PurchaseOrder:
                     name=line["name"],
                     uom=line["product_uom"][1],
                     qty_ordered=to_decimal(line["product_qty"]),
+                    qty_invoiced=to_decimal(line["qty_invoiced"]),
                     unit_price=to_decimal(line["price_unit"]),
                 )
                 for line in lines
