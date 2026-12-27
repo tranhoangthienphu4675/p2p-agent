@@ -1,6 +1,6 @@
 # Execution Plan & Task Roadmap (`p2p-agent` v1.0)
 
-- **Aligned Spec Versions:** PRD 1.1, RFC 1.5, contracts 1.8, threat model 1.3, eval spec 1.4
+- **Aligned Spec Versions:** PRD 1.1, RFC 1.6, contracts 1.8, threat model 1.3, eval spec 1.4
 - **Workflow:** Spec-Driven Development — 1 PR per milestone, verified by `ruff`, `mypy --strict src/`, and `pytest` before merge.
 - **Role Split:** Tech Lead (design, PR review, ground-truth audit) + Coding Agent (implementation per spec).
 
@@ -116,7 +116,7 @@
   - Structure-aware chunking preserving headings and complete Markdown tables (never split mid-row) + parent-section reference.
   - Validate YAML rule blocks with Pydantic; fail ingestion if any number in YAML does not appear in the clause text.
   - Populate `policy_chunks` (embeddings + `tsvector` + metadata) and `policy_rules`.
-- [ ] Implement `src/agent/rag.py`:
+- [x] Implement `src/agent/rag.py`:
   - Pre-retrieval SQL hard filter (`status='ACTIVE'`, `effective_from <= invoice_date <= effective_to`, `department IN ('ALL', po.department)`).
   - Parallel Dense (`pgvector` cosine) + Sparse (`tsvector`/BM25) search fused with `RRF (k=60)`.
   - Cross-encoder / lightweight reranker retaining top-5 (`Context@5`).

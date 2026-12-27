@@ -6,11 +6,8 @@ from collections.abc import Iterator
 import psycopg
 import pytest
 from ingest_policies import POLICIES, Clause, read_corpus, store
-from psycopg.rows import dict_row
-from pydantic import TypeAdapter
 
-from agent.models import AnyRule, PolicyRule
-from agent.rag import embed_clauses
+from agent.rag import embed_clauses, load_rules
 
 
 @pytest.fixture
@@ -43,9 +40,7 @@ def test_stored_corpus_can_be_read_back(
         (clause.chunk_id, clause.content, clause.policy_type, clause.section) for clause in corpus
     )
 
-    rows = conn.cursor(row_factory=dict_row).execute("SELECT * FROM policy_rules").fetchall()
-    rule: TypeAdapter[AnyRule] = TypeAdapter(PolicyRule)
-    stored = {row["rule_id"]: rule.validate_python(row) for row in rows}
+    stored = {rule.rule_id: rule for rule in load_rules(conn)}
     assert stored == {clause.rule.rule_id: clause.rule for clause in corpus if clause.rule}
 
 

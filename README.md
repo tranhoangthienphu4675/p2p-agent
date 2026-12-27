@@ -83,8 +83,9 @@ a change, load them into `agent_db`:
 uv run --env-file .env python scripts/ingest_policies.py
 ```
 
-This replaces the stored policies. The first run downloads the embedding model (about 70 MB) to
-`~/.cache/fastembed`; after that it works offline.
+This replaces the stored policies. The first run downloads the embedding model, and the first policy
+search downloads the reranker, together about 160 MB in `~/.cache/fastembed`. After that both work
+offline.
 
 ## MCP server
 
