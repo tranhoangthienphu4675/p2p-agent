@@ -1,7 +1,7 @@
 # Interface Contracts, Odoo Mapping & MCP Tool Specification
 
 - **Version:** 1.9 (Frozen)
-- **Changes in 1.9:** format of an extracted invoice (Section 5).
+- **Changes in 1.9:** format of an extracted invoice (Section 5) and of its line mapping (Section 5.1).
 - **Changes in 1.8:** format of the policy documents (Section 4.1); `policy_chunks` holds one row per clause with a 384-dimension vector and no vector index.
 - **Changes in 1.7:** `qty_invoiced` on purchase order lines (Section 2.1); approval tiers must start at zero and have no gaps (Section 4).
 - **Changes in 1.6:** `BillLine`, write tool outputs, hash and normalization details, error text format, retry rule, extra checks before a bill is created (Sections 2.1 and 3).
@@ -113,3 +113,9 @@ Each file in `data/policies/` is one document. `scripts/ingest_policies.py` repl
 - **Copy only:** the model never calculates or corrects a value. Totals that do not add up are found by the matching engine.
 - **Unreadable:** a required value that cannot be read is empty, which fails the validation. After 2 corrections there is no invoice, and a human takes over.
 - **Bank change:** `bank_change_note` is true if the model reports one, or if code finds a cue in `notes` or an account number there other than `bank_account`. Both depend on the text being read; the comparison with Odoo (threat T3) does not.
+
+### 5.1 Line Mapping
+`map_lines` returns one `LineMapping` per invoice line: `position` (from 0), `line_id` (null if unknown), `po_units` (order units in one invoice unit), `confidence` (0 to 1), `source` (`EXACT` or `MODEL`) and `problem` (the reason for a human). Below `0.85` the line goes to `LINE_MAPPING_CONFIRM`; `line_id` is then only a suggestion.
+1. **Code first:** a line with the same item code or description as exactly one order line, in the same unit, is mapped with confidence 1. If several order lines fit, or code and description point to different ones, a human decides.
+2. **Model for the rest:** also for every line if a note mentions packages. It receives codes, descriptions, units and package notes, but no prices or quantities. It returns the order line, the pieces per invoice unit and per order unit, and its confidence.
+3. **Checks in code:** whatever the confidence is, it becomes 0 if the order line does not exist or contradicts step 1, if each description has a number that the other one lacks (`M10 x 40`, `M8 x 40`), if a package size is not in the text of the invoice or order, or if the factor would have to be rounded.

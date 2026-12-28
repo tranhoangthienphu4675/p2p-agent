@@ -13,7 +13,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, sleep
 from typing import Any, Literal
 
 from google import genai
@@ -33,6 +33,7 @@ from shared.types import ContractModel, Money
 
 MAX_LLM_CALLS = 8  # per invoice
 API_TIMEOUT = 20  # seconds
+RETRY_PAUSES = (1, 3)  # seconds
 
 Task = Literal["extract_structured", "normalize_items", "rewrite_query"]
 
@@ -237,13 +238,13 @@ class GeminiProvider(ModelProvider):
         )
         self._model = model
         self._thinking = thinking
-        # Rate limits and server errors are tried again, with growing pauses. A timeout is not:
-        # the invoice has waited long enough.
+        self._timeout = timeout
+        # The library would wait as long as the server asks for, so _send repeats the call itself.
         self._client = genai.Client(
             api_key=os.environ["GEMINI_API_KEY"],
             http_options=types.HttpOptions(
-                timeout=timeout * 1000,  # in milliseconds, for each attempt
-                retry_options=types.HttpRetryOptions(attempts=3),
+                timeout=timeout * 1000,  # in milliseconds
+                retry_options=types.HttpRetryOptions(attempts=1),
             ),
         )
 
@@ -261,25 +262,18 @@ class GeminiProvider(ModelProvider):
                     "mime_type": mime_type,
                 }
             )
-        try:
-            answer = self._client.interactions.create(
-                model=self._model,
-                system_instruction=request.instructions,
-                input=content,
-                response_format={
-                    "type": "text",
-                    "mime_type": "application/json",
-                    "schema": request.json_schema,
-                },
-                generation_config={
-                    "thinking_level": self._thinking,
-                    "max_output_tokens": 8192,
-                },
-                store=False,  # do not keep the invoice for later requests
-            )
-        except (APIConnectionError, RateLimitError, InternalServerError) as error:
-            raise ModelUnavailable(f"{self.model}: {type(error).__name__}: {error}") from error
-        assert isinstance(answer, Interaction)  # not a stream
+        answer = self._create(
+            model=self._model,
+            system_instruction=request.instructions,
+            input=content,
+            response_format={
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": request.json_schema,
+            },
+            generation_config={"thinking_level": self._thinking, "max_output_tokens": 8192},
+            store=False,  # do not keep the invoice for later requests
+        )
         if answer.status != "completed" or answer.usage is None:
             raise ModelUnavailable(f"{self.model}: no complete answer ({answer.status})")
         usage = answer.usage
@@ -289,6 +283,22 @@ class GeminiProvider(ModelProvider):
             # Thinking is billed as output.
             tokens_out=(usage.total_output_tokens or 0) + (usage.total_thought_tokens or 0),
         )
+
+    def _create(self, **request: Any) -> Interaction:
+        """Repeat after a rate limit or server error, but only within the time for one call."""
+        start = perf_counter()
+        for pause in (*RETRY_PAUSES, None):
+            try:
+                answer = self._client.interactions.create(**request)
+                assert isinstance(answer, Interaction)  # not a stream
+                return answer
+            except (APIConnectionError, RateLimitError, InternalServerError) as error:
+                too_late = pause is None or perf_counter() - start + pause > self._timeout
+                if too_late or isinstance(error, APIConnectionError):
+                    message = f"{self.model}: {type(error).__name__}: {error}"
+                    raise ModelUnavailable(message) from error
+            sleep(pause or 0)
+        raise AssertionError("unreachable")
 
 
 class FakeModelProvider(ModelProvider):

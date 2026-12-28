@@ -7,13 +7,13 @@ sends only what changed.
 """
 
 import argparse
-import time
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
 from typing import get_args
 
 from agent.extractor import InvoiceSchema, extract_invoice
-from agent.providers import API_TIMEOUT, Document, GeminiProvider, ModelError, Thinking
+from agent.providers import API_TIMEOUT, Document, GeminiProvider, ModelCall, ModelError, Thinking
 from golden.models import Case, Manifest
 
 ROOT = Path(__file__).parents[1]
@@ -57,27 +57,29 @@ def differences(case: Case, invoice: InvoiceSchema) -> list[str]:
     return result
 
 
-def check(model: str, thinking: Thinking, delay: float, timeout: int) -> None:
+def check(model: str, thinking: Thinking, workers: int, timeout: int) -> None:
     cases = Manifest.model_validate_json((GOLDEN / "manifest.json").read_text("utf-8")).cases
-    right, costs, latencies, tokens = 0, [], [], []
-    for case in cases:
+
+    def read(case: Case) -> tuple[list[ModelCall], list[str]]:
         provider = GeminiProvider(model, thinking, timeout=timeout, cache_dir=CACHE)
         image = (GOLDEN / "images" / f"{case.case_id}.jpg").read_bytes()
         try:
             invoice = extract_invoice(provider, Document(image, "image/jpeg"))
-            problems = differences(case, invoice)
         except ModelError as error:
-            problems = [f"no answer: {error}"]
-        right += not problems
-        costs.append(sum((call.cost_usd for call in provider.calls), Decimal(0)))
-        latencies.append(sum(call.latency_ms for call in provider.calls) / 1000)
-        tokens.append(sum(call.tokens_in + call.tokens_out for call in provider.calls))
-        statuses = ", ".join(call.status for call in provider.calls)
-        print(f"{case.case_id}  {latencies[-1]:5.1f} s  {statuses}", flush=True)
-        for problem in problems:
-            print(f"    {problem}", flush=True)
-        if any(call.status != "CACHED" for call in provider.calls):
-            time.sleep(delay)
+            return provider.calls, [f"no answer: {error}"]
+        return provider.calls, differences(case, invoice)
+
+    right, costs, latencies, tokens = 0, [], [], []
+    with ThreadPoolExecutor(workers) as pool:
+        for case, (calls, problems) in zip(cases, pool.map(read, cases), strict=True):
+            right += not problems
+            costs.append(sum((call.cost_usd for call in calls), Decimal(0)))
+            latencies.append(sum(call.latency_ms for call in calls) / 1000)
+            tokens.append(sum(call.tokens_in + call.tokens_out for call in calls))
+            statuses = ", ".join(call.status for call in calls)
+            print(f"{case.case_id}  {latencies[-1]:5.1f} s  {statuses}", flush=True)
+            for problem in problems:
+                print(f"    {problem}", flush=True)
     print(
         f"{model}:{thinking}  {right}/{len(cases)} invoices fully right, "
         f"mean {sum(latencies) / len(cases):.1f} s, max {max(latencies):.1f} s, "
@@ -88,7 +90,7 @@ def check(model: str, thinking: Thinking, delay: float, timeout: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", help="model and thinking level, such as gemini-helium:low")
-    parser.add_argument("--delay", type=float, default=5, help="seconds between invoices")
+    parser.add_argument("--workers", type=int, default=3, help="invoices read at the same time")
     parser.add_argument("--timeout", type=int, default=API_TIMEOUT, help="seconds for each call")
     arguments = parser.parse_args()
     model, _, chosen = arguments.model.partition(":")
@@ -96,7 +98,7 @@ def main() -> None:
     thinking = next((level for level in levels if level == chosen), None)
     if thinking is None:
         parser.error(f"the thinking level must be one of {', '.join(levels)}")
-    check(model, thinking, arguments.delay, arguments.timeout)
+    check(model, thinking, arguments.workers, arguments.timeout)
 
 
 if __name__ == "__main__":

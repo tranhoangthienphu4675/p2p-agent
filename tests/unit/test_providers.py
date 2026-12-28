@@ -12,6 +12,7 @@ import pytest
 from google.genai._interactions import APIError, APITimeoutError, AuthenticationError
 from google.genai.interactions import Interaction, Usage
 
+from agent import providers
 from agent.providers import (
     CallLimitReached,
     Document,
@@ -160,15 +161,25 @@ def interaction(status: str, text: str) -> Interaction:
     return Interaction.model_construct(status=status, output_text=text, usage=usage)
 
 
+def server_error(status: int) -> APIError:
+    response = httpx2.Response(status, request=httpx2.Request("POST", "https://example.com"))
+    return APIError.generate(status, None, "refused", response)
+
+
 class Interactions:
     """Stands for the connection to Google."""
 
-    def __init__(self, result: Interaction | Exception) -> None:
+    def __init__(self, result: Interaction | Exception, failures: int) -> None:
         self.result = result
+        self.failures = failures  # server errors before the result
         self.request: dict[str, Any] = {}
+        self.attempts = 0
 
     def create(self, **request: Any) -> Interaction:
         self.request = request
+        self.attempts += 1
+        if self.attempts <= self.failures:
+            raise server_error(503)
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
@@ -177,11 +188,14 @@ class Interactions:
 @pytest.fixture
 def gemini(monkeypatch: pytest.MonkeyPatch) -> GeminiProvider:
     monkeypatch.setenv("GEMINI_API_KEY", "test")
+    monkeypatch.setattr(providers, "sleep", lambda seconds: None)
     return GeminiProvider("gemini-3.5-flash-lite", "minimal")
 
 
-def connect(provider: GeminiProvider, result: Interaction | Exception) -> Interactions:
-    connection = Interactions(result)
+def connect(
+    provider: GeminiProvider, result: Interaction | Exception, failures: int = 0
+) -> Interactions:
+    connection = Interactions(result, failures)
     provider._client = SimpleNamespace(interactions=connection)  # type: ignore[assignment]
     return connection
 
@@ -213,21 +227,41 @@ def test_gemini_cut_off_answer_is_no_answer(gemini: GeminiProvider) -> None:
 
 
 @pytest.mark.parametrize(
-    ("status", "expected"),
+    ("status", "expected", "attempts"),
     [
-        (429, ModelUnavailable),
-        (503, ModelUnavailable),
-        (401, AuthenticationError),  # a mistake in our setup, which must not look like bad luck
+        (429, ModelUnavailable, 3),
+        (503, ModelUnavailable, 3),
+        (401, AuthenticationError, 1),  # a mistake in our setup must not look like bad luck
     ],
 )
-def test_gemini_errors(gemini: GeminiProvider, status: int, expected: type[Exception]) -> None:
-    response = httpx2.Response(status, request=httpx2.Request("POST", "https://example.com"))
-    connect(gemini, APIError.generate(status, None, "refused", response))
+def test_gemini_errors(
+    gemini: GeminiProvider, status: int, expected: type[Exception], attempts: int
+) -> None:
+    connection = connect(gemini, server_error(status))
     with pytest.raises(expected):
         ask(gemini)
+    assert connection.attempts == attempts
 
 
-def test_gemini_timeout(gemini: GeminiProvider) -> None:
-    connect(gemini, APITimeoutError(httpx2.Request("POST", "https://example.com")))
+def test_gemini_repeats_a_failed_attempt_within_one_call(gemini: GeminiProvider) -> None:
+    connect(gemini, interaction("completed", ANSWER), failures=2)
+    assert ask(gemini).total == Decimal("36.95")
+    assert [call.status for call in gemini.calls] == ["OK"]
+
+
+def test_gemini_makes_no_late_attempt(
+    gemini: GeminiProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seconds = iter(range(0, 1000, 15))  # every look at the clock is 15 seconds later
+    monkeypatch.setattr(providers, "perf_counter", lambda: next(seconds))
+    connection = connect(gemini, interaction("completed", ANSWER), failures=2)
     with pytest.raises(ModelUnavailable):
         ask(gemini)
+    assert connection.attempts == 2
+
+
+def test_gemini_timeout_is_not_repeated(gemini: GeminiProvider) -> None:
+    connection = connect(gemini, APITimeoutError(httpx2.Request("POST", "https://example.com")))
+    with pytest.raises(ModelUnavailable):
+        ask(gemini)
+    assert connection.attempts == 1

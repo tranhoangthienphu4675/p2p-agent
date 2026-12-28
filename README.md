@@ -99,7 +99,8 @@ To compare what a model reads with the golden dataset:
 uv run --env-file .env python scripts/check_extraction.py gemini-3.5-flash-lite:minimal
 ```
 
-Answers are cached in `.cache/llm`. Delete the folder to ask the model again.
+`scripts/check_mapping.py` does the same for hand-written invoice lines that are worded differently
+from the order. Answers are cached in `.cache/llm`. Delete the folder to ask the model again.
 
 ## MCP server
 
