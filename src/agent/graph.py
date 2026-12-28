@@ -1,7 +1,8 @@
 """The workflow of one invoice, from the document to the bill or hold (docs/02-system-rfc.md, 3).
 
 The other modules decide; this one only says what runs next and keeps the state in agent_db.
-Invoices that need a human end with PENDING_APPROVAL: the pause for the approver is not built yet.
+An invoice that needs a human pauses. Its answer is stored by agent.approvals, and continue_invoice
+goes on from there.
 """
 
 import asyncio
@@ -19,18 +20,30 @@ import psycopg
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+from langgraph.errors import GraphBubbleUp
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.types import interrupt
 from psycopg.types.json import Jsonb
 from pydantic_core import to_jsonable_python
 
-from agent.extractor import InvoiceSchema, LineMapping, extract_invoice, map_lines, mapped_lines
+from agent.approvals import WRITE_REASONS, Answer, load_answer, open_request
+from agent.extractor import (
+    InvoiceSchema,
+    LineMapping,
+    are_on_order,
+    confirm_lines,
+    extract_invoice,
+    map_lines,
+    mapped_lines,
+)
 from agent.matching import (
     AP_ROLE,
     NotBillable,
     check_safety,
     evaluate_policy,
     match_invoice,
+    needs_new_decision,
     required_rules,
     to_bill_lines,
 )
@@ -44,7 +57,7 @@ from agent.providers import (
     ModelError,
     ModelProvider,
 )
-from agent.rag import PolicyEvidence, find_evidence, load_rules, rewrite_with
+from agent.rag import PolicyEvidence, cite, find_evidence, load_rules, rewrite_with
 from mcp_odoo_server.errors import ToolFailure
 from mcp_odoo_server.schemas import (
     DraftBillResult,
@@ -59,6 +72,7 @@ from shared.hashing import bill_payload_hash
 from shared.types import BillLine, Decision, HitlReason, format_money
 
 MAX_GRAPH_STEPS = 20  # per invoice, without AUDIT_FINALIZE
+MAX_HITL_ROUNDS = 3
 
 Node = Literal[
     "INGEST_EXTRACT",
@@ -67,18 +81,21 @@ Node = Literal[
     "NORMALIZE_LINES",
     "DETERMINISTIC_MATCH",
     "POLICY_RAG",
+    "HITL_PAUSE",
+    "RESUME_AFTER_HITL",
     "PLACE_HOLD",
+    "PRE_WRITE_GUARD",
     "WRITE_DRAFT_BILL",
     "AUDIT_FINALIZE",
 ]
 
 # Where an invoice goes once it is decided.
 _AFTER_DECISION: dict[Decision, Node] = {
-    "AUTO_APPROVED": "WRITE_DRAFT_BILL",
+    "AUTO_APPROVED": "PRE_WRITE_GUARD",
     "PENDING_DISPUTE": "PLACE_HOLD",
     "ESCALATED_FRAUD": "PLACE_HOLD",
     "REJECTED_DUPLICATE": "AUDIT_FINALIZE",
-    "PENDING_APPROVAL": "AUDIT_FINALIZE",
+    "PENDING_APPROVAL": "HITL_PAUSE",
 }
 
 _HIT_TEXTS: dict[SafetyHit, str] = {
@@ -102,6 +119,7 @@ class State(TypedDict, total=False):
     calls: Annotated[list[ModelCall], operator.add]
 
     invoice: InvoiceSchema
+    po_number: str  # from a human, instead of the one on the invoice
     vendor: VendorProfile | None
     order: PurchaseOrder | None
     receipts: GoodsReceipts | None
@@ -109,8 +127,8 @@ class State(TypedDict, total=False):
     safety: SafetyResult
     mappings: list[LineMapping]
     match: MatchResult
-    evidence: PolicyEvidence
-    policy: PolicyResult
+    evidence: PolicyEvidence | None  # null if the last match needed no policy
+    policy: PolicyResult | None
 
     safety_checks_passed: bool
     match_completed: bool
@@ -118,6 +136,10 @@ class State(TypedDict, total=False):
     hitl_reason: HitlReason | None
     required_role: str | None
     bill_lines: list[BillLine]
+
+    hitl_rounds: int
+    approval_id: str  # of the latest request
+    answer: Answer  # the latest one
 
     bill: DraftBillResult
     hold: HoldResult
@@ -151,7 +173,16 @@ _STORED_TYPES = (
     BillLine,
     DraftBillResult,
     HoldResult,
+    Answer,
 )
+
+# Resets the decision, so that the checks run again.
+_UNDECIDED: State = {
+    "decision": None,
+    "hitl_reason": None,
+    "required_role": None,
+    "match_completed": False,
+}
 
 # Expected in daily use. Anything else is a bug or a broken setup and stops the program.
 _FAILURES = (ModelError, CallLimitReached, ToolFailure, NotBillable)
@@ -181,6 +212,29 @@ class Workflow:
         add("NORMALIZE_LINES", self._map_lines, "DETERMINISTIC_MATCH")
         add("DETERMINISTIC_MATCH", self._match, "POLICY_RAG")
         add("POLICY_RAG", self._apply_policy, "AUDIT_FINALIZE")
+
+        def add_with(name: Node, step: Step, route: Callable[[State], Node], *to: Node) -> None:
+            builder.add_node(name, self._recorded(name, step))
+            builder.add_conditional_edges(name, route, [*to, "AUDIT_FINALIZE"])
+
+        add_with("HITL_PAUSE", self._ask_human, _after_request, "RESUME_AFTER_HITL")
+        add_with(
+            "RESUME_AFTER_HITL",
+            self._resume,
+            _after_answer,
+            "FETCH_ERP_CONTEXT",
+            "PRE_WRITE_GUARD",
+            "PLACE_HOLD",
+        )
+        add_with(
+            "PRE_WRITE_GUARD",
+            self._check_again,
+            _after_guard,
+            "WRITE_DRAFT_BILL",
+            "DETERMINISTIC_MATCH",
+            "PLACE_HOLD",
+            "HITL_PAUSE",
+        )
         builder.add_node("PLACE_HOLD", self._recorded("PLACE_HOLD", self._hold))
         builder.add_edge("PLACE_HOLD", "AUDIT_FINALIZE")
         builder.add_node("WRITE_DRAFT_BILL", self._recorded("WRITE_DRAFT_BILL", self._write_bill))
@@ -197,7 +251,8 @@ class Workflow:
     async def _fetch(self, state: State, provider: ModelProvider) -> State:
         invoice = state["invoice"]
         vendor, order = await asyncio.gather(
-            self.odoo.find_vendor(invoice.vendor_name), self.odoo.find_order(invoice.po_number)
+            self.odoo.find_vendor(invoice.vendor_name),
+            self.odoo.find_order(state.get("po_number", invoice.po_number)),
         )
         return {
             "vendor": vendor,
@@ -219,9 +274,10 @@ class Workflow:
         }
 
     async def _map_lines(self, state: State, provider: ModelProvider) -> State:
-        mappings = await asyncio.to_thread(
-            map_lines, provider, state["invoice"], _found(state["order"])
-        )
+        order, mappings = _found(state["order"]), state.get("mappings", [])
+        done = mappings and all(mapping.confirmed for mapping in mappings)
+        if not done or not are_on_order(mappings, order):  # else a human has confirmed them
+            mappings = await asyncio.to_thread(map_lines, provider, state["invoice"], order)
         if all(mapping.confirmed for mapping in mappings):
             return {"mappings": mappings}
         return {
@@ -235,18 +291,15 @@ class Workflow:
         return await asyncio.to_thread(self._match_now, state)
 
     def _match_now(self, state: State) -> State:
-        invoice = state["invoice"]
         with psycopg.connect(self.agent_db_url) as conn:
-            match = match_invoice(
-                invoice.header(),
-                mapped_lines(invoice, state["mappings"]),
-                invoice.surcharges(),
-                _found(state["order"]),
-                _found(state["receipts"]),
-                state["vendor_bills"],
-                load_rules(conn),
-            )
-            update: State = {"match": match, "match_completed": True, "decision": match.decision}
+            match = _compare(conn, state)
+            update: State = {
+                "match": match,
+                "match_completed": True,
+                "decision": match.decision,
+                "evidence": None,
+                "policy": None,
+            }
             if match.decision == "AUTO_APPROVED":
                 update["bill_lines"] = _record_approval(conn, state, rule_ids=[])
         return update
@@ -278,6 +331,81 @@ class Workflow:
                 update["bill_lines"] = _record_approval(conn, state, policy.rule_ids)
         return update
 
+    async def _ask_human(self, state: State, provider: ModelProvider) -> State:
+        rounds = state.get("hitl_rounds", 0) + 1
+        if rounds > MAX_HITL_ROUNDS:
+            return {"error": f"stopped after {MAX_HITL_ROUNDS} requests to a human"}
+        reason, order = _found(state["hitl_reason"]), state["order"]
+        approval_id = f"{state['thread_id']}:{rounds}"
+        update: State = {"hitl_rounds": rounds, "approval_id": approval_id}
+        payload_hash = None
+        if reason in WRITE_REASONS:
+            update["bill_lines"], payload_hash = _prepare_bill(state)
+
+        def write() -> None:
+            with psycopg.connect(self.agent_db_url) as conn:
+                open_request(
+                    conn,
+                    approval_id=approval_id,
+                    thread_id=state["thread_id"],
+                    hitl_reason=reason,
+                    payload_hash=payload_hash,
+                    invoice_ref=state["invoice"].invoice_number,
+                    po_number=order.po_number if order else None,
+                    required_role=_found(state["required_role"]),
+                    brief=_facts(state),
+                )
+
+        await asyncio.to_thread(write)
+        return update
+
+    async def _resume(self, state: State, provider: ModelProvider) -> State:
+        """Runs again each time the invoice is continued, and pauses until there is an answer."""
+
+        def read() -> Answer | None:
+            with psycopg.connect(self.agent_db_url) as conn:
+                return load_answer(conn, state["approval_id"])
+
+        answer = await asyncio.to_thread(read)
+        if answer is None:
+            interrupt({"approval_id": state["approval_id"]})  # ends the run here
+            raise RuntimeError("the graph was resumed with a value instead of a stored answer")
+
+        reason, update = _found(state["hitl_reason"]), State(answer=answer)
+        if answer.decision == "REJECT":
+            if reason in WRITE_REASONS or reason == "LINE_MAPPING_CONFIRM":
+                update["decision"] = "PENDING_DISPUTE"
+            return update
+        if reason in WRITE_REASONS:
+            return update
+        if answer.po_number is not None:
+            update["po_number"] = answer.po_number
+        if reason == "LINE_MAPPING_CONFIRM":
+            update["mappings"] = confirm_lines(
+                state["mappings"], answer.lines, _found(state["order"])
+            )
+        # The wait may have taken days, so everything is read and checked again.
+        return {**update, **_UNDECIDED, "safety_checks_passed": False}
+
+    async def _check_again(self, state: State, provider: ModelProvider) -> State:
+        """The pre-write guard. Not part of the write: see docs/02-system-rfc.md, Section 3.2."""
+        if not _may_write(state):
+            raise ToolFailure("POLICY_GATE_DENIED", "the checks of this invoice are not complete")
+        now = await self._fetch(state, provider)
+        safety = await self._check_safety({**state, **now}, provider)
+        if not safety["safety_checks_passed"]:
+            return {**now, **safety}
+        if not are_on_order(state["mappings"], _found(now["order"])):
+            raise NotBillable("the order no longer has all lines of this invoice")
+
+        def compare() -> MatchResult:
+            with psycopg.connect(self.agent_db_url) as conn:
+                return _compare(conn, {**state, **now})
+
+        if needs_new_decision(state["match"], await asyncio.to_thread(compare)):
+            now = {**now, **_UNDECIDED}
+        return {**now, "safety": safety["safety"]}
+
     async def _hold(self, state: State, provider: ModelProvider) -> State:
         invoice, vendor, order = state["invoice"], state["vendor"], state["order"]
         risk_code, reason, evidence = _describe_hold(state)
@@ -293,13 +421,13 @@ class Workflow:
 
     async def _write_bill(self, state: State, provider: ModelProvider) -> State:
         """The server checks the recorded approval once more against exactly these lines."""
-        checked = state.get("safety_checks_passed") and state.get("match_completed")
-        if not checked or state.get("decision") != "AUTO_APPROVED":
-            raise ToolFailure("POLICY_GATE_DENIED", "the checks of this invoice are not complete")
         invoice, order, match = state["invoice"], _found(state["order"]), state["match"]
-        clauses = state["evidence"].clauses if "evidence" in state else []
+        evidence, by_human = state.get("evidence"), state["decision"] == "PENDING_APPROVAL"
+        clauses = evidence.clauses if evidence else []
         summary = f"Approved automatically: order {order.po_number}, "
-        if clauses:
+        if by_human:
+            summary = f"Approved by {_signed(state['answer'])}"
+        elif clauses:
             extra = {"price variance": match.total_variance, **match.surcharges}
             amounts = ", ".join(f"{name} {format_money(amount)}" for name, amount in extra.items())
             summary += f"within the policy ({amounts} {order.currency})"
@@ -307,7 +435,7 @@ class Workflow:
             summary += "receipts and prices match exactly"
         bill = await self.odoo.create_draft_bill(
             thread_id=state["thread_id"],
-            approval_id=None,
+            approval_id=state["approval_id"] if by_human else None,
             po_number=order.po_number,
             vendor_id=_found(state["vendor"]).vendor_id,
             invoice_ref=invoice.invoice_number,
@@ -320,10 +448,8 @@ class Workflow:
 
     async def _finalize(self, state: State) -> State:
         calls = state.get("calls", [])
-        result = {
-            key: state.get(key)
-            for key in ("decision", "hitl_reason", "required_role", "bill", "hold", "error")
-        }
+        keys = ("decision", "hitl_reason", "required_role", "answer", "bill", "hold", "error")
+        result = {key: state.get(key) for key in keys}
         totals = {
             "steps": state["steps"],
             "model_calls": len(calls),
@@ -354,6 +480,8 @@ class Workflow:
                     update = await step(state, provider)
                 except _FAILURES as failure:
                     update = {"error": f"{type(failure).__name__}: {failure}"}
+                except GraphBubbleUp:  # the pause for a human
+                    raise
                 except Exception as failure:
                     await audit({"crash": repr(failure)})
                     raise
@@ -393,13 +521,22 @@ class Workflow:
 
 
 async def process_invoice(graph: Graph, thread_id: str, document: Document) -> State:
-    """Run a new invoice to its end. The thread_id must not have been used before."""
+    """Run a new invoice to its end or first pause. The thread_id must not have been used before."""
+    return await _run(graph, thread_id, {"thread_id": thread_id, "document": document})
+
+
+async def continue_invoice(graph: Graph, thread_id: str) -> State:
+    """Go on after the answer of a human, or after a crash. Without an answer it pauses again."""
+    return await _run(graph, thread_id, None)
+
+
+async def _run(graph: Graph, thread_id: str, start: State | None) -> State:
     result = await graph.ainvoke(
-        {"thread_id": thread_id, "document": document},
+        start,
         {"configurable": {"thread_id": thread_id}},
         durability="sync",  # a step starts only when the result of the one before is stored
     )
-    return cast(State, result)
+    return cast(State, {key: value for key, value in result.items() if key != "__interrupt__"})
 
 
 @asynccontextmanager
@@ -421,15 +558,64 @@ def _route(following: Node) -> Callable[[State], Node]:
     return route
 
 
+def _after_request(state: State) -> Node:
+    return "AUDIT_FINALIZE" if "error" in state else "RESUME_AFTER_HITL"
+
+
+def _after_answer(state: State) -> Node:
+    if "error" in state:
+        return "AUDIT_FINALIZE"
+    if state["answer"].decision == "REJECT":
+        return "PLACE_HOLD" if state["decision"] == "PENDING_DISPUTE" else "AUDIT_FINALIZE"
+    return "PRE_WRITE_GUARD" if state["decision"] else "FETCH_ERP_CONTEXT"
+
+
+def _after_guard(state: State) -> Node:
+    if "error" in state:
+        return "AUDIT_FINALIZE"
+    decision = state["decision"]
+    if decision is None:
+        return "DETERMINISTIC_MATCH"
+    return "WRITE_DRAFT_BILL" if _may_write(state) else _AFTER_DECISION[decision]
+
+
+def _may_write(state: State) -> bool:
+    """Both checks are complete, and the policy or a human with the right role approved."""
+    if not (state.get("safety_checks_passed") and state.get("match_completed")):
+        return False
+    if state["decision"] == "AUTO_APPROVED":
+        return True
+    answer = state.get("answer")
+    return (
+        state["decision"] == "PENDING_APPROVAL"
+        and state["hitl_reason"] in WRITE_REASONS
+        and answer is not None
+        and (answer.approval_id, answer.decision) == (state["approval_id"], "APPROVE")
+    )
+
+
 def _found[T](value: T | None) -> T:
-    """A value that the safety check guarantees: without vendor or order, no later step runs."""
+    """A value that the steps before guarantee, such as the order after the safety check."""
     if value is None:
-        raise RuntimeError("the safety check let an invoice without vendor or order pass")
+        raise RuntimeError("a step ran without a value that it needs")
     return value
 
 
-def _record_approval(conn: psycopg.Connection, state: State, rule_ids: list[str]) -> list[BillLine]:
-    """Store the automatic approval of exactly this bill. The MCP server creates no other one."""
+def _compare(conn: psycopg.Connection, state: State) -> MatchResult:
+    invoice = state["invoice"]
+    return match_invoice(
+        invoice.header(),
+        mapped_lines(invoice, state["mappings"]),
+        invoice.surcharges(),
+        _found(state["order"]),
+        _found(state["receipts"]),
+        state["vendor_bills"],
+        load_rules(conn),
+    )
+
+
+def _prepare_bill(state: State) -> tuple[list[BillLine], str]:
+    """The lines of the bill, and the hash that ties an approval to exactly this bill."""
     invoice, order = state["invoice"], _found(state["order"])
     lines = to_bill_lines(mapped_lines(invoice, state["mappings"]), invoice.surcharges(), order)
     payload_hash = bill_payload_hash(
@@ -439,6 +625,12 @@ def _record_approval(conn: psycopg.Connection, state: State, rule_ids: list[str]
         invoice_date=invoice.invoice_date,
         lines=lines,
     )
+    return lines, payload_hash
+
+
+def _record_approval(conn: psycopg.Connection, state: State, rule_ids: list[str]) -> list[BillLine]:
+    """Store the automatic approval of exactly this bill. The MCP server creates no other one."""
+    lines, payload_hash = _prepare_bill(state)
     conn.execute(
         """
         INSERT INTO decision_records (decision_id, thread_id, verdict, rule_ids, payload_hash)
@@ -450,6 +642,21 @@ def _record_approval(conn: psycopg.Connection, state: State, rule_ids: list[str]
     return lines
 
 
+def _facts(state: State) -> dict[str, object]:
+    """What the approver needs to know, straight from the state."""
+    keys = ("invoice", "order", "receipts", "safety", "mappings", "match", "policy")
+    facts: dict[str, object] = {key: state.get(key) for key in keys}
+    evidence, match = state.get("evidence"), state.get("match")
+    facts["citations"] = [cite(clause) for clause in evidence.clauses] if evidence else []
+    related = match.split.related_bill_ids if match else []
+    facts["related_bills"] = [bill for bill in state["vendor_bills"] if bill.bill_id in related]
+    return cast(dict[str, object], to_jsonable_python(facts))
+
+
+def _signed(answer: Answer) -> str:
+    return f"{answer.approver_id} ({answer.approver_role}): {answer.reason}"
+
+
 def _describe_hold(state: State) -> tuple[RiskCode, str, str]:
     """Risk code, reason and evidence. The invoice is untrusted; the server escapes its text."""
     invoice, order = state["invoice"], state["order"]
@@ -457,7 +664,21 @@ def _describe_hold(state: State) -> tuple[RiskCode, str, str]:
         f"Invoice {invoice.invoice_number} of {invoice.vendor_name}, {invoice.invoice_date}, "
         f"{format_money(invoice.total_amount)} {invoice.currency}"
     ]
-    if "match" in state:
+    answer, safety = state.get("answer"), state["safety"]
+    if answer and answer.decision == "REJECT":
+        reason = f"Rejected by {_signed(answer)}"
+        if state["hitl_reason"] == "LINE_MAPPING_CONFIRM":
+            evidence += [
+                f"line {mapping.position + 1}: {mapping.problem}"
+                for mapping in state["mappings"]
+                if mapping.problem
+            ]
+            return "LINE_MISMATCH", reason, "; ".join(evidence)
+        policy = _found(state["policy"])
+        evidence.append(f"open points: {', '.join(policy.failures + policy.missing_evidence)}")
+        only_split = policy.failures == ["SPLIT_INVOICE"]
+        return "SPLIT_INVOICE" if only_split else "PRICE_DISPUTE", reason, "; ".join(evidence)
+    if safety.passed:
         evidence += [
             f"{item.sku}: {format_money(item.qty_billed)} billed, "
             f"{format_money(item.qty_invoiced)} billed before, "
@@ -466,7 +687,6 @@ def _describe_hold(state: State) -> tuple[RiskCode, str, str]:
         ]
         return "QTY_OVERBILLING", "More goods billed than received", "; ".join(evidence)
 
-    safety = state["safety"]
     if invoice.bank_account:
         evidence.append(f"bank account on the invoice: {invoice.bank_account}")
     if order:

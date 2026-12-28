@@ -17,6 +17,7 @@ from agent.matching import (
     evaluate_policy,
     governing_rule,
     match_invoice,
+    needs_new_decision,
     to_bill_lines,
 )
 from agent.models import (
@@ -810,3 +811,31 @@ def test_golden_case(case: Case) -> None:
         return
     result = evaluate((matched, purchase), rules)
     assert (result.decision, result.hitl_reason) == (case.decision, case.hitl_reason)
+
+
+# --- The check before the write ---
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        ([], [], False),
+        ([], [bill("10.00")], False),  # another bill, but far from the next tier
+        ([], [bill("4995.00")], True),
+        ([bill("4995.00")], [bill("4995.00")], False),  # the approver has seen it
+        ([bill("4995.00")], [bill("4995.00"), bill("4995.00", bill_id=8)], True),
+        ([bill("4995.00")], [], False),
+    ],
+)
+def test_f16_related_bills_since_the_decision(
+    before: list[ExistingBill], after: list[ExistingBill], expected: bool
+) -> None:
+    decided, _ = match(["10.00"], ["10.00"], bills=before)
+    now, _ = match(["10.00"], ["10.00"], bills=after)
+    assert needs_new_decision(decided, now) == expected
+
+
+def test_order_price_since_the_decision() -> None:
+    decided, _ = match(["10.00"], ["10.50"])
+    now, _ = match(["10.40"], ["10.50"])
+    assert needs_new_decision(decided, now)

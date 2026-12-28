@@ -139,14 +139,15 @@
 
 ### PR 8: Module 5 — LangGraph State Machine, HITL & FastAPI/CLI (`src/agent/graph.py`, `src/api/`)
 - [x] Build the workflow for the automatic paths in `src/agent/graph.py` (bill, hold, duplicate), with the state in `agent_db` and `AUTO_APPROVED` in `decision_records`. An invoice in another currency than its order is a dispute (**F18**).
-- [ ] Complete the 10-node LangGraph workflow (`HITL_PAUSE`, `RESUME_AFTER_HITL`) backed by `langgraph-checkpoint-postgres` in `agent_db`:
-  - `INGEST_EXTRACT` -> `FETCH_ERP_CONTEXT` -> `PRE_MATCH_SAFETY_CHECK` -> `NORMALIZE_LINES` -> `DETERMINISTIC_MATCH` -> `POLICY_RAG` -> `HITL_PAUSE` -> `RESUME_AFTER_HITL` -> `WRITE_DRAFT_BILL` -> `AUDIT_FINALIZE`.
+- [x] Complete the LangGraph workflow (`HITL_PAUSE`, `RESUME_AFTER_HITL`) backed by `langgraph-checkpoint-postgres` in `agent_db`:
+  - `INGEST_EXTRACT` -> `FETCH_ERP_CONTEXT` -> `PRE_MATCH_SAFETY_CHECK` -> `NORMALIZE_LINES` -> `DETERMINISTIC_MATCH` -> `POLICY_RAG` -> `HITL_PAUSE` -> `RESUME_AFTER_HITL` -> `PRE_WRITE_GUARD` -> `WRITE_DRAFT_BILL` -> `AUDIT_FINALIZE`.
 - [ ] Add `synthesize_brief` and `verify_grounding` to `ModelProvider` for the Approval Brief.
-- [ ] Implement typed `hitl_reason` resume routing (Section 3.1) and flag resets (`safety_checks_passed`, `match_completed`).
-- [ ] Implement 4-point **Pre-Write Guard** (Section 3.2): both flags true, authz check, re-read Odoo bank/duplicate check (**F5**), re-run split check (**F16**).
+- [x] Store the approver's answer with role and reason checks (`src/agent/approvals.py`), and continue the paused run from it.
+- [x] Implement typed `hitl_reason` resume routing (Section 3.1) and flag resets (`safety_checks_passed`, `match_completed`).
+- [x] Implement 4-point **Pre-Write Guard** (Section 3.2): both flags true, authz check, re-read Odoo bank/duplicate check (**F5**), re-run split check (**F16**).
 - [x] Compare quantities again inside `create_draft_vendor_bill`, one bill per order at a time (**F17**), and let `DIRECTOR` decide when no approval matrix applies.
 - [x] Enforce checkpointed runtime caps `max_graph_steps=20` and `max_llm_calls=8`, routing cap hits cleanly to `AUDIT_FINALIZE`.
-- [ ] Enforce `max_hitl_rounds=3` in the same way.
+- [x] Enforce `max_hitl_rounds=3` in the same way.
 - [ ] Build FastAPI endpoints & CLI helper (`src/api/`):
   - `POST /invoices` (submit invoice file/ID)
   - `GET /approvals` & `GET /approvals/{thread_id}` (inspect brief & status)

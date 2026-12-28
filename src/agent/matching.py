@@ -171,6 +171,15 @@ def match_invoice(
         )
 
 
+def needs_new_decision(decided: MatchResult, now: MatchResult) -> bool:
+    """Whether the quantities, order prices or related bills behind a decision have changed.
+
+    Related bills matter only with a split flag.
+    """
+    other_bills = now.split.suspected is not False and now.split != decided.split
+    return bool(now.overbilled) or now.prices != decided.prices or other_bills
+
+
 def detect_split(
     invoice_total: Decimal,
     invoice_date: date,

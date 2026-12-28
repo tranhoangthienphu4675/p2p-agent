@@ -1,6 +1,7 @@
 # Interface Contracts, Odoo Mapping & MCP Tool Specification
 
-- **Version:** 1.11 (Frozen)
+- **Version:** 1.12 (Frozen)
+- **Changes in 1.12:** `audit_logs` also holds the answer to an approval request (Section 4); line mappings confirmed by a human (Section 5.1). No table or tool signature changed.
 - **Changes in 1.11:** what `audit_logs` and `decision_records` contain, and the role `AP` in `approval_requests` (Section 4). No table or tool signature changed.
 - **Changes in 1.10:** `create_draft_vendor_bill` refuses to bill more than was received (Section 2.1).
 - **Changes in 1.9:** format of an extracted invoice (Section 5) and of its line mapping (Section 5.1).
@@ -72,7 +73,7 @@ Otherwise it returns `POLICY_GATE_DENIED`. `payload_hash` is the SHA-256 of cano
 1. `policy_chunks` (`chunk_id PK`, `doc_id`, `clause_id`, `content`, `embedding vector(384)`, `tsv tsvector`, metadata JSONB) — one row per clause, `chunk_id` is `<doc_id>:<clause_id>`; written only by policy ingestion, read-only at runtime. There is no vector index: the hard filter leaves few rows, and an approximate index is searched before the filter, so it could miss a clause.
 2. `idempotency_records` (`idempotency_key PK`, `action_type`, `erp_record_id`, `payload_hash`, `created_at`)
 3. `approval_requests` (`approval_id PK`, `thread_id` indexed, `hitl_reason`, `payload_hash` (null for reasons that do not authorize a write), `invoice_ref`, `po_number` (nullable), `required_role`, `status` (`PENDING` | `INFO_REQUESTED` | `DECIDED`), `info_notes JSONB`, `brief_json`, `decision`, `decided_by`, `decided_at`). One thread may have several rows over time, but at most one not yet `DECIDED`. `required_role` is `AP` for reasons that do not authorize a write.
-4. `audit_logs` (`event_id`, `thread_id`, `step_name`, `actor`, `input_digest`, `output_json`, `tokens_in`, `tokens_out`, `latency_ms`, `created_at` — append-only). One row per step, written when the step ends, and one final row per run. `output_json` holds the result of the step and its model calls with their cost.
+4. `audit_logs` (`event_id`, `thread_id`, `step_name`, `actor`, `input_digest`, `output_json`, `tokens_in`, `tokens_out`, `latency_ms`, `created_at` — append-only). One row per step, written when the step ends, and one final row per run. `output_json` holds the result of the step and its model calls with their cost. The answer to an approval request is a row with `step_name = 'HITL_DECISION'` and the approver as `actor`, written in the same transaction as `approval_requests.decision`. It holds the role, reason, PO number and corrected lines, and the graph reads it from there.
 5. `decision_records` (`decision_id PK`, `thread_id`, `verdict`, `rule_ids`, `payload_hash`, `created_at`) — written by the graph only after both check gates complete, for `AUTO_APPROVED`. The other decisions authorize nothing and are in `audit_logs`.
 6. `policy_rules` (`rule_id PK`, `doc_id`, `clause_id`, `version`, `rule_type`, `department`, `effective_from`, `effective_to`, `status`, `params JSONB`) — written only by policy ingestion, read-only at runtime.
 7. `payment_holds` (`idempotency_key PK` referencing `idempotency_records`, `po_number` (nullable), `invoice_ref`, `risk_code`, `reason`, `evidence_summary`, `created_at`) — written only by `place_payment_hold`, in the same transaction as its idempotency record.
@@ -117,7 +118,8 @@ Each file in `data/policies/` is one document. `scripts/ingest_policies.py` repl
 - **Bank change:** `bank_change_note` is true if the model reports one, or if code finds a cue in `notes` or an account number there other than `bank_account`. Both depend on the text being read; the comparison with Odoo (threat T3) does not.
 
 ### 5.1 Line Mapping
-`map_lines` returns one `LineMapping` per invoice line: `position` (from 0), `line_id` (null if unknown), `po_units` (order units in one invoice unit), `confidence` (0 to 1), `source` (`EXACT` or `MODEL`) and `problem` (the reason for a human). Below `0.85` the line goes to `LINE_MAPPING_CONFIRM`; `line_id` is then only a suggestion.
+`map_lines` returns one `LineMapping` per invoice line: `position` (from 0), `line_id` (null if unknown), `po_units` (order units in one invoice unit), `confidence` (0 to 1), `source` (`EXACT`, `MODEL` or `HUMAN`) and `problem` (the reason for a human). Below `0.85` the line goes to `LINE_MAPPING_CONFIRM`; `line_id` is then only a suggestion.
 1. **Code first:** a line with the same item code or description as exactly one order line, in the same unit, is mapped with confidence 1. If several order lines fit, or code and description point to different ones, a human decides.
 2. **Model for the rest:** also for every line if a note mentions packages. It receives codes, descriptions, units and package notes, but no prices or quantities. It returns the order line, the pieces per invoice unit and per order unit, and its confidence.
 3. **Checks in code:** whatever the confidence is, it becomes 0 if the order line does not exist or contradicts step 1, if each description has a number that the other one lacks (`M10 x 40`, `M8 x 40`), if a package size is not in the text of the invoice or order, or if the factor would have to be rounded.
+4. **Human answer:** gives the order line and factor (`line_id`, `po_units`) for every line that is not confirmed, and may correct the others. Code accepts only lines of the order. The corrected lines have the source `HUMAN` and confidence 1.
