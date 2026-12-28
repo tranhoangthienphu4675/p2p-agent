@@ -59,6 +59,13 @@ def test_the_answer_becomes_the_input_of_the_matching_engine() -> None:
     assert provider.requests[0].document == IMAGE
 
 
+def test_added_amounts_become_surcharges() -> None:
+    charge = {"description": "Express freight", "charge_type": "FREIGHT", "amount": "12.50"}
+    invoice = extract_invoice(FakeModelProvider([answer(charges=[charge])]), IMAGE)
+    (surcharge,) = invoice.surcharges()
+    assert (surcharge.surcharge_type, surcharge.amount) == ("FREIGHT", Decimal("12.50"))
+
+
 def test_a_wrong_answer_is_returned_with_the_problems() -> None:
     wrong = answer(total_amount=47.94)
     provider = FakeModelProvider([wrong, answer()])

@@ -1,6 +1,6 @@
 """Read the golden invoices with a real model and compare the result with the ground truth.
 
-    uv run --env-file .env python scripts/check_extraction.py gemini-3.5-flash-lite:minimal
+    uv run --env-file .env python scripts/check_extraction.py
 
 It sends the synthetic invoice images to Google. Answers are cached in .cache/llm, so a second run
 sends only what changed.
@@ -13,7 +13,16 @@ from pathlib import Path
 from typing import get_args
 
 from agent.extractor import InvoiceSchema, extract_invoice
-from agent.providers import API_TIMEOUT, Document, GeminiProvider, ModelCall, ModelError, Thinking
+from agent.providers import (
+    API_TIMEOUT,
+    DEFAULT_MODEL,
+    DEFAULT_THINKING,
+    Document,
+    GeminiProvider,
+    ModelCall,
+    ModelError,
+    Thinking,
+)
 from golden.models import Case, Manifest
 
 ROOT = Path(__file__).parents[1]
@@ -89,7 +98,8 @@ def check(model: str, thinking: Thinking, workers: int, timeout: int) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("model", help="model and thinking level, such as gemini-helium:low")
+    default = f"{DEFAULT_MODEL}:{DEFAULT_THINKING}"
+    parser.add_argument("model", nargs="?", default=default, help="such as gemini-helium:low")
     parser.add_argument("--workers", type=int, default=3, help="invoices read at the same time")
     parser.add_argument("--timeout", type=int, default=API_TIMEOUT, help="seconds for each call")
     arguments = parser.parse_args()

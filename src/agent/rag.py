@@ -15,10 +15,11 @@ import psycopg
 from fastembed import TextEmbedding
 from fastembed.rerank.cross_encoder import TextCrossEncoder
 from psycopg.rows import class_row, dict_row
-from pydantic import TypeAdapter
+from pydantic import Field, TypeAdapter
 
 from agent.matching import ClauseRef
 from agent.models import AnyRule, PolicyRule, RuleType, SurchargeRule, Text
+from agent.providers import ModelError, ModelProvider
 from mcp_odoo_server.schemas import Department
 from shared.types import ContractModel
 
@@ -72,6 +73,14 @@ _BY_WORDS: LiteralString = f"""
 
 # Turns questions that found nothing into better ones, in the same order.
 Rewrite = Callable[[Sequence[str]], Sequence[str]]
+
+_REWRITE_INSTRUCTIONS = """\
+Each question was sent to a search over the purchasing policy of a company, but the right clause
+was not found. Ask every question again in other words that such a policy would use. Keep its
+meaning and the department. Do not answer it, and do not add amounts or limits.
+
+Return as many questions as you received, in the same order.
+"""
 
 
 class PolicyClause(ContractModel):
@@ -147,6 +156,28 @@ def find_evidence(
         rules = [rule for rule, _ in missing]
         search(list(zip(rules, questions, strict=True)))
     return evidence
+
+
+class _Questions(ContractModel):
+    questions: list[Text] = Field(min_length=1)
+
+
+def rewrite_with(provider: ModelProvider) -> Rewrite:
+    """One model call per invoice. The questions come from code and hold no text of the invoice."""
+
+    def rewrite(questions: Sequence[str]) -> Sequence[str]:
+        try:
+            answer = provider.ask(
+                "rewrite_query",
+                _REWRITE_INSTRUCTIONS,
+                _Questions,
+                data={"questions": list(questions)},
+            )
+        except ModelError:
+            return questions  # they find nothing again, so a human decides
+        return answer.questions if len(answer.questions) == len(questions) else questions
+
+    return rewrite
 
 
 def search_clauses(

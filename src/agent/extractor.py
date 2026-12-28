@@ -13,7 +13,14 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StringConstraints
 
-from agent.models import InvoiceAmount, InvoiceHeader, InvoiceLine, PositiveAmount, Text
+from agent.models import (
+    InvoiceAmount,
+    InvoiceHeader,
+    InvoiceLine,
+    PositiveAmount,
+    Surcharge,
+    Text,
+)
 from agent.providers import Document, InvalidOutput, ModelProvider, Task
 from mcp_odoo_server.schemas import PurchaseOrder, PurchaseOrderLine
 from shared.types import ContractModel, Money
@@ -75,6 +82,12 @@ class InvoiceSchema(ContractModel):
         description="Whether any text says that the bank account or payment details are new, "
         "changed or different"
     )
+
+    def surcharges(self) -> list[Surcharge]:
+        return [
+            Surcharge(surcharge_type=charge.charge_type, amount=charge.amount)
+            for charge in self.charges
+        ]
 
     def header(self) -> InvoiceHeader:
         return InvoiceHeader(

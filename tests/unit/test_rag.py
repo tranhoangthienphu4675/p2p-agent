@@ -11,7 +11,17 @@ from ingest_policies import POLICIES, read_corpus
 from agent import rag
 from agent.matching import evaluate_policy, match_invoice, required_rules
 from agent.models import AnyRule, InvoiceHeader, InvoiceLine, MatchResult, Surcharge
-from agent.rag import Citation, PolicyClause, PolicyEvidence, cite, find_evidence, fuse, is_grounded
+from agent.providers import CallLimitReached, FakeModelProvider, ModelUnavailable
+from agent.rag import (
+    Citation,
+    PolicyClause,
+    PolicyEvidence,
+    cite,
+    find_evidence,
+    fuse,
+    is_grounded,
+    rewrite_with,
+)
 from mcp_odoo_server.schemas import Department, GoodsReceipts, PurchaseOrder
 
 DAY = date(2026, 3, 20)
@@ -180,3 +190,44 @@ def test_excerpt_must_be_word_for_word(excerpt: str, grounded: bool) -> None:
 def test_citation_needs_an_excerpt() -> None:
     with pytest.raises(ValueError, match="excerpt"):
         Citation(doc_id="GEN-2026", clause_id="3.1", excerpt=" ")
+
+
+# --- The rewrite by a model ---
+
+QUESTIONS = ["What may the price be?", "Who approves?"]
+
+
+def test_the_model_rewrites_all_questions_in_one_call() -> None:
+    provider = FakeModelProvider(['{"questions": ["Price variance?", "Approval limits?"]}'])
+    assert rewrite_with(provider)(QUESTIONS) == ["Price variance?", "Approval limits?"]
+    assert [call.task for call in provider.calls] == ["rewrite_query"]
+    assert provider.requests[0].data == {"questions": QUESTIONS}
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        ModelUnavailable("timeout"),
+        "no JSON",
+        '{"questions": ["Only one?"]}',
+        '{"questions": ["One?", "Two?", "Three?"]}',
+        '{"questions": ["", ""]}',
+    ],
+)
+def test_without_a_usable_rewrite_the_questions_stay(reply: str | ModelUnavailable) -> None:
+    provider = FakeModelProvider([reply])
+    assert rewrite_with(provider)(QUESTIONS) == QUESTIONS
+    assert len(provider.calls) == 1  # no second try
+
+
+def test_the_call_limit_is_not_hidden() -> None:
+    with pytest.raises(CallLimitReached):
+        rewrite_with(FakeModelProvider([], max_calls=0))(QUESTIONS)
+
+
+def test_a_failed_rewrite_leads_to_a_human(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rag, "search_clauses", lambda *arguments: [])
+    provider = FakeModelProvider([ModelUnavailable("timeout")])
+    evidence, result = evidence_for("FIN", "101.50", {}, rewrite_with(provider))
+    assert evidence.clauses == []
+    assert result.hitl_reason == "INSUFFICIENT_POLICY_EVIDENCE"

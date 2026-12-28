@@ -126,16 +126,16 @@
 - [x] Write RAG unit & retrieval tests (zero expired leakage, table integrity, dept override, Recall@5 of 20 free questions).
 
 ### PR 7: `ModelProvider` Abstraction & Module 1 — Extractor & Normalizer
-- [ ] Implement `src/agent/providers.py` defining `ModelProvider` interface (`extract_structured`, `normalize_items`, `rewrite_query`) with token & latency accounting:
+- [x] Implement `src/agent/providers.py` defining `ModelProvider` interface (`extract_structured`, `normalize_items`, `rewrite_query`) with token & latency accounting:
   - `FakeModelProvider` (deterministic responses for `pytest`, 0 cost)
   - `GeminiProvider` (Google AI Studio free tier with rate-limit backoff)
-  - Optional secondary provider (`OpenRouterProvider` / `GroqProvider`) for G3 ablation
+  - Optional secondary provider (`OpenRouterProvider` / `GroqProvider`) for G3 ablation: left to PR 12
   - Local disk response cache for extracted invoices during dev/iteration.
-- [ ] Implement `src/agent/extractor.py`:
+- [x] Implement `src/agent/extractor.py`:
   - Multimodal/OCR invoice extraction into Pydantic `InvoiceSchema` (decimal strings only) with max 2 schema self-correction retries.
   - Free-text note extraction (bank-change cues, surcharge descriptions).
   - Semantic SKU & UoM normalizer against PO lines returning per-line confidence score (below `0.85` -> `LINE_MAPPING_CONFIRM`).
-- [ ] Verify extraction & normalization on the 10-case FATURA sample.
+- [x] Verify extraction & normalization on the 10-case FATURA sample (`scripts/check_extraction.py`, `check_mapping.py`, `check_decisions.py`).
 
 ### PR 8: Module 5 — LangGraph State Machine, HITL & FastAPI/CLI (`src/agent/graph.py`, `src/api/`)
 - [ ] Build the 10-node LangGraph workflow backed by `langgraph-checkpoint-postgres` in `agent_db`:

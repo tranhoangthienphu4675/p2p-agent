@@ -219,14 +219,18 @@ GEMINI_PRICES = {
     "gemini-helium": Price(tokens_in=Decimal("1.50"), tokens_out=Decimal("7.50")),
 }
 
+# Read all 10 golden invoices right. With less thinking it confused similar items more often.
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_THINKING: Thinking = "medium"
+
 
 class GeminiProvider(ModelProvider):
     """Google AI Studio. On the free tier Google may use the content: send only sample invoices."""
 
     def __init__(
         self,
-        model: str,
-        thinking: Thinking,
+        model: str = DEFAULT_MODEL,
+        thinking: Thinking = DEFAULT_THINKING,
         *,
         timeout: int = API_TIMEOUT,
         max_calls: int = MAX_LLM_CALLS,

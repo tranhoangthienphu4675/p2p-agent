@@ -96,11 +96,12 @@ so send only the synthetic sample invoices.
 To compare what a model reads with the golden dataset:
 
 ```bash
-uv run --env-file .env python scripts/check_extraction.py gemini-3.5-flash-lite:minimal
+uv run --env-file .env python scripts/check_extraction.py
 ```
 
 `scripts/check_mapping.py` does the same for hand-written invoice lines that are worded differently
-from the order. Answers are cached in `.cache/llm`. Delete the folder to ask the model again.
+from the order. `scripts/check_decisions.py` goes from the image to the decision; it needs the Docker
+stack and only reads from Odoo. Answers are cached in `.cache/llm`. Delete the folder to ask the model again.
 
 ## MCP server
 

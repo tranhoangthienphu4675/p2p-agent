@@ -126,6 +126,8 @@ The MCP server independently enforces condition 2 (`docs/03-contracts-mcp.md`, S
 - Hard run caps per invoice: `max_graph_steps = 20`, `max_hitl_rounds = 3`, `max_llm_calls = 8`, `max_tool_retries = 2` (exponential backoff on transient RPC errors).
 - Counters live in the checkpointed graph state, so resuming after HITL does not reset them. Hitting a cap stops the run without an ERP bill write and goes to `AUDIT_FINALIZE`.
 - `ModelProvider` refuses a call beyond `max_llm_calls` before sending it. Failed calls, self-correction retries and answers in a wrong form count too.
+- The default model is `gemini-3.5-flash-lite` with the thinking level `medium`. PR 12 compares it with a stronger one.
+- If the model gives no usable rewrite of the policy questions (Section 2, step 6), the evidence stays missing and a human decides.
 - Within one call, a rate limit or server error is tried again up to 2 times, but no attempt starts later than 20 s after the first one. A timeout (20 s for each attempt) is not tried again. A rejected key or request is a setup error and stops the program.
 - Every call is recorded with its task, model, status, tokens, latency and cost in USD.
 - Instructions are fixed in code. Untrusted text is passed to the provider as separate data, never inside the instructions.

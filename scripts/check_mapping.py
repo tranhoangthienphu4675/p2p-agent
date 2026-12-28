@@ -1,6 +1,6 @@
 """Map hand-written invoice lines to an order with a real model and compare with the right answer.
 
-    uv run --env-file .env python scripts/check_mapping.py gemini-3.5-flash-lite:minimal
+    uv run --env-file .env python scripts/check_mapping.py
 
 In the golden dataset the descriptions equal the order, so it does not test this. The worst result
 is a line that is confirmed but wrong; a line that goes to a human is only extra work.
@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from agent.extractor import InvoiceSchema, map_lines
-from agent.providers import GeminiProvider
+from agent.providers import DEFAULT_MODEL, DEFAULT_THINKING, GeminiProvider
 from mcp_odoo_server.schemas import PurchaseOrder
 
 CACHE = Path(__file__).parents[1] / ".cache/llm"
@@ -112,7 +112,8 @@ def check(model: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("model", help="model and thinking level")
+    default = f"{DEFAULT_MODEL}:{DEFAULT_THINKING}"
+    parser.add_argument("model", nargs="?", default=default, help="such as gemini-helium:low")
     check(parser.parse_args().model)
 
 
