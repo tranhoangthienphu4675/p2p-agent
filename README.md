@@ -87,6 +87,20 @@ This replaces the stored policies. The first run downloads the embedding model, 
 search downloads the reranker, together about 160 MB in `~/.cache/fastembed`. After that both work
 offline.
 
+## Invoice extraction
+
+The agent reads invoices with Google Gemini. Create a key at <https://aistudio.google.com/apikey> and
+set `GEMINI_API_KEY` in `.env`. On the free tier Google may use what you send to improve its products,
+so send only the synthetic sample invoices.
+
+To compare what a model reads with the golden dataset:
+
+```bash
+uv run --env-file .env python scripts/check_extraction.py gemini-3.5-flash-lite:minimal
+```
+
+Answers are cached in `.cache/llm`. Delete the folder to ask the model again.
+
 ## MCP server
 
 The agent reaches Odoo only through this server. It offers 4 read tools and 2 gated write tools

@@ -4,8 +4,10 @@ Every call goes through ModelProvider.ask, so the call limit, the accounting and
 answer are the same for all providers. A provider only implements _send.
 """
 
+import base64
 import hashlib
 import json
+import os
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -14,12 +16,23 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any, Literal
 
+from google import genai
+from google.genai import types
+
+# The errors of client.interactions have no public name yet.
+from google.genai._interactions import (
+    APIConnectionError,
+    InternalServerError,
+    RateLimitError,
+)
+from google.genai.interactions import Interaction
 from pydantic import BaseModel, ValidationError
 
 from agent.models import NonNegative
 from shared.types import ContractModel, Money
 
 MAX_LLM_CALLS = 8  # per invoice
+API_TIMEOUT = 20  # seconds
 
 Task = Literal["extract_structured", "normalize_items", "rewrite_query"]
 
@@ -34,6 +47,11 @@ class ModelUnavailable(ModelError):
 
 class InvalidOutput(ModelError):
     """The answer does not have the requested form."""
+
+    def __init__(self, task: Task, answer: str, problems: str) -> None:
+        super().__init__(f"{task}: {problems}")
+        self.answer = answer
+        self.problems = problems
 
 
 class CallLimitReached(Exception):
@@ -131,7 +149,7 @@ class ModelProvider(ABC):
         try:
             return output.model_validate_json(reply.text)
         except ValidationError as error:
-            raise InvalidOutput(f"{task}: {error}") from error
+            raise InvalidOutput(task, reply.text, str(error)) from error
 
     def _reply(self, task: Task, request: ModelRequest) -> ModelReply:
         path = self.cache_dir / f"{self._cache_key(request)}.json" if self.cache_dir else None
@@ -189,6 +207,88 @@ class ModelProvider(ABC):
             "json_schema": request.json_schema,
         }
         return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+
+Thinking = Literal["minimal", "low", "medium", "high"]
+
+# Paid tier, https://ai.google.dev/gemini-api/docs/pricing on 2026-12-28. The free tier costs
+# nothing, but the records keep these prices, because the cost target is about real use.
+GEMINI_PRICES = {
+    "gemini-3.5-flash-lite": Price(tokens_in=Decimal("0.30"), tokens_out=Decimal("2.50")),
+    "gemini-helium": Price(tokens_in=Decimal("1.50"), tokens_out=Decimal("7.50")),
+}
+
+
+class GeminiProvider(ModelProvider):
+    """Google AI Studio. On the free tier Google may use the content: send only sample invoices."""
+
+    def __init__(
+        self,
+        model: str,
+        thinking: Thinking,
+        *,
+        timeout: int = API_TIMEOUT,
+        max_calls: int = MAX_LLM_CALLS,
+        cache_dir: Path | None = None,
+    ) -> None:
+        # The thinking level changes the answer, so it is part of the name.
+        super().__init__(
+            f"{model}:{thinking}", GEMINI_PRICES[model], max_calls=max_calls, cache_dir=cache_dir
+        )
+        self._model = model
+        self._thinking = thinking
+        # Rate limits and server errors are tried again, with growing pauses. A timeout is not:
+        # the invoice has waited long enough.
+        self._client = genai.Client(
+            api_key=os.environ["GEMINI_API_KEY"],
+            http_options=types.HttpOptions(
+                timeout=timeout * 1000,  # in milliseconds, for each attempt
+                retry_options=types.HttpRetryOptions(attempts=3),
+            ),
+        )
+
+    def _send(self, request: ModelRequest) -> ModelReply:
+        content: list[Any] = []
+        if request.data is not None:
+            text = json.dumps(request.data, ensure_ascii=False)
+            content.append({"type": "text", "text": text})
+        if request.document is not None:
+            mime_type = request.document.mime_type
+            content.append(
+                {
+                    "type": "image" if mime_type.startswith("image/") else "document",
+                    "data": base64.b64encode(request.document.content).decode(),
+                    "mime_type": mime_type,
+                }
+            )
+        try:
+            answer = self._client.interactions.create(
+                model=self._model,
+                system_instruction=request.instructions,
+                input=content,
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": request.json_schema,
+                },
+                generation_config={
+                    "thinking_level": self._thinking,
+                    "max_output_tokens": 8192,
+                },
+                store=False,  # do not keep the invoice for later requests
+            )
+        except (APIConnectionError, RateLimitError, InternalServerError) as error:
+            raise ModelUnavailable(f"{self.model}: {type(error).__name__}: {error}") from error
+        assert isinstance(answer, Interaction)  # not a stream
+        if answer.status != "completed" or answer.usage is None:
+            raise ModelUnavailable(f"{self.model}: no complete answer ({answer.status})")
+        usage = answer.usage
+        return ModelReply(
+            text=answer.output_text or "",
+            tokens_in=usage.total_input_tokens or 0,
+            # Thinking is billed as output.
+            tokens_out=(usage.total_output_tokens or 0) + (usage.total_thought_tokens or 0),
+        )
 
 
 class FakeModelProvider(ModelProvider):

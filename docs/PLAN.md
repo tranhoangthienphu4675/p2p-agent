@@ -128,7 +128,7 @@
 ### PR 7: `ModelProvider` Abstraction & Module 1 — Extractor & Normalizer
 - [ ] Implement `src/agent/providers.py` defining `ModelProvider` interface (`extract_structured`, `normalize_items`, `rewrite_query`) with token & latency accounting:
   - `FakeModelProvider` (deterministic responses for `pytest`, 0 cost)
-  - `GeminiFreeProvider` (Google AI Studio free tier with rate-limit backoff)
+  - `GeminiProvider` (Google AI Studio free tier with rate-limit backoff)
   - Optional secondary provider (`OpenRouterProvider` / `GroqProvider`) for G3 ablation
   - Local disk response cache for extracted invoices during dev/iteration.
 - [ ] Implement `src/agent/extractor.py`:

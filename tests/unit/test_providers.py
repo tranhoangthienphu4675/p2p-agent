@@ -1,17 +1,25 @@
 """The rules that hold for every model call, checked without a real model."""
 
+import base64
+import json
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import httpx2
 import pytest
+from google.genai._interactions import APIError, APITimeoutError, AuthenticationError
+from google.genai.interactions import Interaction, Usage
 
 from agent.providers import (
     CallLimitReached,
     Document,
     FakeModelProvider,
+    GeminiProvider,
     InvalidOutput,
     ModelError,
+    ModelProvider,
     ModelUnavailable,
     Price,
 )
@@ -31,7 +39,7 @@ ANSWER = '{"total": "36.95"}'
 OTHER = '{"total": "99.00"}'
 
 
-def ask(provider: FakeModelProvider, **changes: Any) -> Any:
+def ask(provider: ModelProvider, **changes: Any) -> Any:
     request: dict[str, Any] = {"instructions": "Read the total.", "output": Total}
     request |= {"data": {"note": "boxes of 5"}, "document": Document(b"scan", "image/jpeg")}
     return provider.ask("extract_structured", **(request | changes))
@@ -145,3 +153,81 @@ def test_nothing_is_stored_without_a_cache_folder() -> None:
     provider = FakeModelProvider([ANSWER, OTHER])
     ask(provider)
     assert ask(provider).total == Decimal("99.00")
+
+
+def interaction(status: str, text: str) -> Interaction:
+    usage = Usage(total_input_tokens=1200, total_output_tokens=300, total_thought_tokens=50)
+    return Interaction.model_construct(status=status, output_text=text, usage=usage)
+
+
+class Interactions:
+    """Stands for the connection to Google."""
+
+    def __init__(self, result: Interaction | Exception) -> None:
+        self.result = result
+        self.request: dict[str, Any] = {}
+
+    def create(self, **request: Any) -> Interaction:
+        self.request = request
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+@pytest.fixture
+def gemini(monkeypatch: pytest.MonkeyPatch) -> GeminiProvider:
+    monkeypatch.setenv("GEMINI_API_KEY", "test")
+    return GeminiProvider("gemini-3.5-flash-lite", "minimal")
+
+
+def connect(provider: GeminiProvider, result: Interaction | Exception) -> Interactions:
+    connection = Interactions(result)
+    provider._client = SimpleNamespace(interactions=connection)  # type: ignore[assignment]
+    return connection
+
+
+def test_gemini_gets_the_instructions_apart_from_the_data(gemini: GeminiProvider) -> None:
+    connection = connect(gemini, interaction("completed", ANSWER))
+    assert ask(gemini).total == Decimal("36.95")
+
+    request = connection.request
+    assert request["system_instruction"] == "Read the total."
+    text, image = request["input"]
+    assert json.loads(text["text"]) == {"note": "boxes of 5"}
+    assert (image["type"], base64.b64decode(image["data"])) == ("image", b"scan")
+    assert request["store"] is False
+
+
+def test_gemini_thinking_is_paid_as_output(gemini: GeminiProvider) -> None:
+    connect(gemini, interaction("completed", ANSWER))
+    ask(gemini)
+    (call,) = gemini.calls
+    assert (call.tokens_in, call.tokens_out) == (1200, 350)
+    assert call.cost_usd == Decimal("0.001235")  # 1200 x 0.30 / 1M + 350 x 2.50 / 1M
+
+
+def test_gemini_cut_off_answer_is_no_answer(gemini: GeminiProvider) -> None:
+    connect(gemini, interaction("incomplete", ANSWER))
+    with pytest.raises(ModelUnavailable, match="incomplete"):
+        ask(gemini)
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (429, ModelUnavailable),
+        (503, ModelUnavailable),
+        (401, AuthenticationError),  # a mistake in our setup, which must not look like bad luck
+    ],
+)
+def test_gemini_errors(gemini: GeminiProvider, status: int, expected: type[Exception]) -> None:
+    response = httpx2.Response(status, request=httpx2.Request("POST", "https://example.com"))
+    connect(gemini, APIError.generate(status, None, "refused", response))
+    with pytest.raises(expected):
+        ask(gemini)
+
+
+def test_gemini_timeout(gemini: GeminiProvider) -> None:
+    connect(gemini, APITimeoutError(httpx2.Request("POST", "https://example.com")))
+    with pytest.raises(ModelUnavailable):
+        ask(gemini)

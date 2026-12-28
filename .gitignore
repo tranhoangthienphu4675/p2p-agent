@@ -14,6 +14,7 @@ __pycache__/
 data/fatura/*
 !data/fatura/.gitkeep
 data/golden/review/
+.cache/
 pgdata/
 odoo_data/
 
