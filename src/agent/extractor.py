@@ -17,6 +17,7 @@ from agent.models import (
     InvoiceAmount,
     InvoiceHeader,
     InvoiceLine,
+    InvoiceRef,
     PositiveAmount,
     Surcharge,
     Text,
@@ -61,7 +62,7 @@ class ExtractedCharge(ContractModel):
 
 class InvoiceSchema(ContractModel):
     vendor_name: Text = Field(description="Company that issued the invoice, not the buyer")
-    invoice_number: Text
+    invoice_number: InvoiceRef
     invoice_date: date = Field(description="YYYY-MM-DD; not the due date")
     po_number: Text | None = Field(description="Purchase order number of the buyer")
     currency: Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")] = Field(

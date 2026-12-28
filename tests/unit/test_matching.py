@@ -11,7 +11,14 @@ import pytest
 from ingest_policies import POLICIES, read_corpus
 from pydantic import TypeAdapter, ValidationError
 
-from agent.matching import check_safety, evaluate_policy, governing_rule, match_invoice
+from agent.matching import (
+    NotBillable,
+    check_safety,
+    evaluate_policy,
+    governing_rule,
+    match_invoice,
+    to_bill_lines,
+)
 from agent.models import (
     AnyRule,
     InvoiceHeader,
@@ -25,6 +32,7 @@ from agent.models import (
 )
 from golden.models import Case, Manifest
 from mcp_odoo_server.schemas import ExistingBill, GoodsReceipts, PurchaseOrder, VendorProfile
+from shared.types import BillLine
 
 DAY = date(2026, 3, 20)
 MANIFEST = Path(__file__).parents[2] / "data/golden/manifest.json"
@@ -266,6 +274,53 @@ def test_order_of_another_vendor() -> None:
 def test_human_reasons_in_order(active: bool, purchase: PurchaseOrder | None, reason: str) -> None:
     result = check_safety(header(), vendor(active=active), purchase, [])
     assert (result.decision, result.hitl_reason) == ("PENDING_APPROVAL", reason)
+
+
+def test_other_currency_is_a_dispute() -> None:
+    result = check_safety(header(currency="EUR"), vendor(), order("1.00"), [])
+    assert (result.hits, result.decision) == (["CURRENCY_MISMATCH"], "PENDING_DISPUTE")
+    assert not result.passed and result.hitl_reason is None
+
+
+def test_other_currency_is_the_least_important_hit() -> None:
+    duplicate = check_safety(
+        header(currency="EUR"), vendor(), order("1.00"), [bill(invoice_ref="INV-1")]
+    )
+    assert duplicate.decision == "REJECTED_DUPLICATE"
+    assert check_safety(header(currency="EUR"), None, order("1.00"), []).hitl_reason == (
+        "VENDOR_NOT_FOUND"
+    )
+
+
+# --- Bill lines ---
+
+
+def bill_lines(qty: str, unit_price: str, po_units: str) -> list[BillLine]:
+    line = {"line_id": 1, "qty": qty, "unit_price": unit_price, "po_units": po_units}
+    return to_bill_lines([InvoiceLine.model_validate(line)], [], order("1.00"))
+
+
+def test_bill_uses_the_unit_of_the_order() -> None:
+    (line,) = bill_lines("4.00", "56.10", "5")
+    assert (line.line_id, line.description) == (1, "item")
+    assert (line.qty, line.unit_price) == (Decimal(20), Decimal("11.22"))
+
+
+@pytest.mark.parametrize(
+    ("qty", "unit_price", "po_units"),
+    [("1.00", "10.01", "10"), ("1.00", "10.00", "3"), ("0.01", "10.00", "0.5")],
+)
+def test_bill_is_never_rounded(qty: str, unit_price: str, po_units: str) -> None:
+    with pytest.raises(NotBillable, match="more than two decimals"):
+        bill_lines(qty, unit_price, po_units)
+
+
+def test_surcharge_is_a_bill_line_without_order_line() -> None:
+    fee = Surcharge.model_validate({"surcharge_type": "FREIGHT", "amount": "40.00"})
+    (line,) = to_bill_lines([], [fee], order("1.00"))
+    assert line == BillLine(
+        line_id=None, description="FREIGHT surcharge", qty=Decimal(1), unit_price=Decimal(40)
+    )
 
 
 def test_results_survive_a_checkpoint() -> None:

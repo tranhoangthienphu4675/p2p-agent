@@ -1,6 +1,7 @@
 # System RFC: Architecture, Advanced RAG & Stateful Orchestration
 
-- **Version:** 1.8 (Frozen)
+- **Version:** 1.9 (Frozen)
+- **Changes in 1.9:** an invoice in another currency than its order is a dispute (Section 3); role `AP` for requests that do not authorize a write (Section 3.1); every step writes its own audit row; one node places all payment holds (Section 3).
 - **Changes in 1.8:** `DIRECTOR` decides when no approval matrix applies (Section 3.1); quantities are compared again before the write (Section 3.2).
 - **Changes in 1.7:** what counts as a model call, call records and the development cache (Section 4).
 - **Changes in 1.6:** one search per required rule with a question written in code; a missing governing clause is the only reason for a second search (no score threshold); citations quote the whole clause (Section 2).
@@ -74,6 +75,7 @@ Execution flows strictly as deterministic edges with bounded LLM nodes:
    1. Bank account mismatch, bank-change note detected, or invoice vendor differs from PO vendor -> `HOLD_FRAUD` (`ESCALATED_FRAUD`).
    2. Normalized `invoice_ref` already billed for this vendor, on any PO -> `END_DUPLICATE` (`REJECTED_DUPLICATE`).
    3. Vendor not found, vendor inactive, or PO missing (first match in this order) -> `HITL_PAUSE` (`VENDOR_NOT_FOUND` | `VENDOR_INACTIVE` | `MISSING_PO`). With no vendor record, only the bank-change note check can run, so `safety_checks_passed` stays `False`.
+   4. Invoice currency differs from the order currency -> `HOLD_DISPUTE` (`PENDING_DISPUTE`). Amounts are never converted.
    - No hit -> set `safety_checks_passed = True`. If the invoice shows no bank account, record `bank_check = NOT_PRESENT` in the audit log and continue.
 4. `NORMALIZE_LINES` -> Semantic mapping & UoM conversion against PO lines. If line mapping confidence < `0.85` -> `HITL_PAUSE` (`LINE_MAPPING_CONFIRM`).
 5. `DETERMINISTIC_MATCH` -> Pure Python `Decimal` matching of lines and totals, evaluated in this order; sets `match_completed = True`:
@@ -87,7 +89,12 @@ Execution flows strictly as deterministic edges with bounded LLM nodes:
 7. `HITL_PAUSE` -> Decision label `PENDING_APPROVAL`. Persist checkpoint (`thread_id`) + write one `approval_requests` row carrying `hitl_reason` + output 1-page Approval Brief. Wait for `POST /approvals/{thread_id}` (`APPROVE` | `REJECT` | `REQUEST_INFO`).
 8. `RESUME_AFTER_HITL` -> Validate approver role, then route by `hitl_reason` (Section 3.1). `REQUEST_INFO` does not resume the graph (Section 3.3).
 9. `WRITE_DRAFT_BILL` -> Enforce the pre-write guard (Section 3.2), then call `create_draft_vendor_bill`.
-10. `AUDIT_FINALIZE` -> Append complete trace, tool calls, citations, latency, and token cost to `audit_logs`. Runs on every path, including when a runtime limit is hit.
+   - The bill uses order units: quantity times, and price divided by, the pieces per unit. If that needs more than two decimals, the run stops without a decision.
+10. `AUDIT_FINALIZE` -> Append the final row to `audit_logs`: decision, bill or hold, error, number of steps and model calls, total cost. Runs on every path, including when a runtime limit is hit.
+
+- **Holds:** the node `PLACE_HOLD` carries out `HOLD_SECURITY`, `HOLD_FRAUD` and `HOLD_DISPUTE`. The risk code is `BANK_CHANGE_RISK` for a fraud hit, `QTY_OVERBILLING` for too many goods, and `PRICE_DISPUTE` for another currency.
+- **Audit trail:** every step appends its own row when it ends, with its result, model calls, tokens, latency and a digest of its input. So a run that crashes or waits for a human is on record too.
+- **Expected failures** (no usable model answer, a refused or failed tool call, a runtime limit) set `error` in the state and go to `AUDIT_FINALIZE`. A run with an `error` needs a human, also if it has a decision.
 
 ### 3.1 HITL Reasons & Resume Targets
 | `hitl_reason` | Human action (`APPROVE`) | Resume target | Authorizes a write? |
@@ -99,6 +106,7 @@ Execution flows strictly as deterministic edges with bounded LLM nodes:
 | `VARIANCE_APPROVAL` | Approve with the role required by policy | `WRITE_DRAFT_BILL` | **Yes** |
 | `INSUFFICIENT_POLICY_EVIDENCE` | Approve with the highest role of the approval matrix, or `DIRECTOR` if no matrix applies (e.g., the invoice date is outside all policies) | `WRITE_DRAFT_BILL` | **Yes** |
 
+- **Who decides:** a request that does not authorize a write has `required_role = AP` (accounts payable). `MANAGER` and `DIRECTOR` may answer it too. A request that authorizes a write needs the role from the policy.
 - `REJECT` -> `HOLD_DISPUTE`, except `MISSING_PO`, `VENDOR_NOT_FOUND`, and `VENDOR_INACTIVE`, which go to `AUDIT_FINALIZE` with no Odoo write.
 - Resuming at `FETCH_ERP_CONTEXT` clears both `safety_checks_passed` and `match_completed`; resuming at `DETERMINISTIC_MATCH` clears `match_completed`.
 

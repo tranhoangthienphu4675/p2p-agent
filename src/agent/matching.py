@@ -19,6 +19,8 @@ from decimal import (
 )
 from typing import Literal
 
+from pydantic import ValidationError
+
 from agent.models import (
     AnyRule,
     ApprovalMatrixRule,
@@ -47,9 +49,10 @@ from mcp_odoo_server.schemas import (
     VendorProfile,
 )
 from shared.hashing import normalize_invoice_ref
-from shared.types import Decision, HitlReason
+from shared.types import BillLine, Decision, HitlReason
 
 HIGHEST_ROLE = "DIRECTOR"  # decides when no approval matrix applies
+AP_ROLE = "AP"  # accounts payable: answers requests that do not authorize a write
 
 # Clause numbers repeat between documents, so a clause is identified by (doc_id, clause_id).
 ClauseRef = tuple[str, str]
@@ -58,6 +61,11 @@ ClauseRef = tuple[str, str]
 _EXACT = Context(prec=150, traps=[Inexact, InvalidOperation, DivisionByZero, Overflow])
 
 _CENTS = Context(prec=150, rounding=ROUND_HALF_UP)
+
+
+class NotBillable(Exception):
+    """The invoice cannot be entered in the unit of the order without rounding."""
+
 
 # From the most to the least important hit.
 _SAFETY_ROUTES: dict[SafetyHit, tuple[Decision, HitlReason | None]] = {
@@ -68,6 +76,7 @@ _SAFETY_ROUTES: dict[SafetyHit, tuple[Decision, HitlReason | None]] = {
     "VENDOR_NOT_FOUND": ("PENDING_APPROVAL", "VENDOR_NOT_FOUND"),
     "VENDOR_INACTIVE": ("PENDING_APPROVAL", "VENDOR_INACTIVE"),
     "MISSING_PO": ("PENDING_APPROVAL", "MISSING_PO"),
+    "CURRENCY_MISMATCH": ("PENDING_DISPUTE", None),
 }
 
 
@@ -87,6 +96,8 @@ def check_safety(
         hits.add("BANK_MISMATCH")
     if order is None:
         hits.add("MISSING_PO")
+    elif invoice.currency != order.currency:
+        hits.add("CURRENCY_MISMATCH")
     if vendor is None:
         hits.add("VENDOR_NOT_FOUND")
     else:
@@ -288,6 +299,44 @@ def governing_rule[R: AnyRule](
     ]
     candidates = [rule for rule in in_force if rule.department == department] or in_force
     return candidates[0] if len(candidates) == 1 else None
+
+
+def to_bill_lines(
+    lines: Sequence[InvoiceLine], surcharges: Sequence[Surcharge], order: PurchaseOrder
+) -> list[BillLine]:
+    """The lines of the bill in order units, with the item names of the order.
+
+    Raises NotBillable if Odoo would have to round a quantity or price.
+    """
+    names = {line.line_id: line.name for line in order.lines}
+    result = []
+    for line in lines:
+        try:
+            with localcontext(_EXACT):
+                qty, unit_price = line.qty * line.po_units, line.unit_price / line.po_units
+            result.append(
+                BillLine(
+                    line_id=line.line_id,
+                    description=names[line.line_id],
+                    qty=qty,
+                    unit_price=unit_price,
+                )
+            )
+        except (Inexact, ValidationError) as error:
+            raise NotBillable(
+                f"{names[line.line_id]!r}: {line.qty} x {line.unit_price} with {line.po_units} "
+                "order units each needs more than two decimals"
+            ) from error
+    result += [
+        BillLine(
+            line_id=None,
+            description=f"{surcharge.surcharge_type} surcharge",
+            qty=Decimal(1),
+            unit_price=surcharge.amount,
+        )
+        for surcharge in surcharges
+    ]
+    return result
 
 
 def _check_bank(
