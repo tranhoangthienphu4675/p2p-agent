@@ -103,6 +103,45 @@ uv run --env-file .env python scripts/check_extraction.py
 from the order. `scripts/check_decisions.py` goes from the image to the decision; it needs the Docker
 stack and only reads from Odoo. Answers are cached in `.cache/llm`. Delete the folder to ask the model again.
 
+## Processing invoices
+
+The command line takes an invoice through the whole workflow. This one creates a draft bill in Odoo:
+
+```bash
+uv run --env-file .env python -m api.cli submit data/golden/images/case-001.jpg
+```
+
+`case-006.jpg` (more goods billed than received) and `case-009.jpg` (new bank account) end with a
+payment hold: a note on the purchase order. `case-005.jpg` needs a manager. `submit` prints the id of
+the run and of the request:
+
+```bash
+alias p2p='uv run --env-file .env python -m api.cli'
+p2p list                                  # open requests
+p2p show RUN_ID                           # what to decide, and why
+p2p ask REQUEST_ID --by kim --role MANAGER --question "Did we agree to this price?"
+p2p inform REQUEST_ID --by lee --role AP --text "Yes, by phone."
+p2p approve REQUEST_ID --by kim --role MANAGER --reason "Agreed by phone"
+```
+
+`p2p --help` lists all commands. The same is available over HTTP, with a page to try it out at
+<http://localhost:8000/docs>:
+
+```bash
+uv run --env-file .env uvicorn api.main:app
+```
+
+There is no login: names and roles are taken as given, so do not make the port public.
+
+An invoice can be billed only once. To use the sample invoices again, delete the draft bills **of the
+golden vendors** and the records about them. The audit log stays:
+
+```bash
+uv run --env-file .env python scripts/seed_fatura_to_odoo.py --reset
+docker compose exec -T db psql -U agent -d agent_db \
+  -c "TRUNCATE payment_holds, idempotency_records, approval_requests, decision_records"
+```
+
 ## MCP server
 
 The agent reaches Odoo only through this server. It offers 4 read tools and 2 gated write tools

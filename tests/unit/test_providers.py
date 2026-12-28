@@ -220,6 +220,17 @@ def test_gemini_thinking_is_paid_as_output(gemini: GeminiProvider) -> None:
     assert call.cost_usd == Decimal("0.001235")  # 1200 x 0.30 / 1M + 350 x 2.50 / 1M
 
 
+def test_gemini_thinks_less_about_the_brief(gemini: GeminiProvider) -> None:
+    gemini = GeminiProvider()  # the default model; the fixture has prepared the key
+    connection = connect(gemini, interaction("completed", ANSWER))
+    levels = []
+    for task in ("extract_structured", "synthesize_brief"):
+        gemini.ask(task, "Read the total.", Total)
+        levels.append(connection.request["generation_config"]["thinking_level"])
+    assert levels == ["medium", "minimal"]
+    assert [call.model.partition(":")[2] for call in gemini.calls] == levels
+
+
 def test_gemini_cut_off_answer_is_no_answer(gemini: GeminiProvider) -> None:
     connect(gemini, interaction("incomplete", ANSWER))
     with pytest.raises(ModelUnavailable, match="incomplete"):

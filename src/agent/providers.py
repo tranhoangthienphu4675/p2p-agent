@@ -35,7 +35,7 @@ MAX_LLM_CALLS = 8  # per invoice
 API_TIMEOUT = 20  # seconds
 RETRY_PAUSES = (1, 3)  # seconds
 
-Task = Literal["extract_structured", "normalize_items", "rewrite_query"]
+Task = Literal["extract_structured", "normalize_items", "rewrite_query", "synthesize_brief"]
 
 
 class ModelError(Exception):
@@ -69,6 +69,7 @@ class Document:
 class ModelRequest:
     """Untrusted text belongs in data, apart from the instructions, which are fixed in code."""
 
+    task: Task
     instructions: str
     data: Mapping[str, object] | None
     document: Document | None
@@ -145,18 +146,22 @@ class ModelProvider(ABC):
     ) -> T:
         if len(self.calls) >= self.max_calls:
             raise CallLimitReached(f"{task}: all {self.max_calls} model calls are used")
-        request = ModelRequest(instructions, data, document, output.model_json_schema())
-        reply = self._reply(task, request)
+        request = ModelRequest(task, instructions, data, document, output.model_json_schema())
+        reply = self._reply(request)
         try:
             return output.model_validate_json(reply.text)
         except ValidationError as error:
             raise InvalidOutput(task, reply.text, str(error)) from error
 
-    def _reply(self, task: Task, request: ModelRequest) -> ModelReply:
+    def model_for(self, task: Task) -> str:
+        """The name for the records and the cache."""
+        return self.model
+
+    def _reply(self, request: ModelRequest) -> ModelReply:
         path = self.cache_dir / f"{self._cache_key(request)}.json" if self.cache_dir else None
         if path and path.exists():
             entry = _CacheEntry.model_validate_json(path.read_text(encoding="utf-8"))
-            self._record(task, "CACHED", entry.reply, entry.latency_ms)
+            self._record(request.task, "CACHED", entry.reply, entry.latency_ms)
             return entry.reply
 
         start = perf_counter()
@@ -164,10 +169,10 @@ class ModelProvider(ABC):
             reply = self._send(request)
         except ModelUnavailable:
             nothing = ModelReply(text="", tokens_in=0, tokens_out=0)
-            self._record(task, "FAILED", nothing, _milliseconds_since(start))
+            self._record(request.task, "FAILED", nothing, _milliseconds_since(start))
             raise
         latency_ms = _milliseconds_since(start)
-        self._record(task, "OK", reply, latency_ms)
+        self._record(request.task, "OK", reply, latency_ms)
         if path:
             path.parent.mkdir(parents=True, exist_ok=True)
             # Renaming is atomic, so an interrupted run leaves no half-written entry.
@@ -187,7 +192,7 @@ class ModelProvider(ABC):
         self.calls.append(
             ModelCall(
                 task=task,
-                model=self.model,
+                model=self.model_for(task),
                 status=status,
                 tokens_in=reply.tokens_in,
                 tokens_out=reply.tokens_out,
@@ -200,7 +205,7 @@ class ModelProvider(ABC):
         """Everything that can change the answer."""
         document = request.document
         parts = {
-            "model": self.model,
+            "model": self.model_for(request.task),
             "instructions": request.instructions,
             "data": request.data,
             "document": document
@@ -222,6 +227,8 @@ GEMINI_PRICES = {
 # Read all 10 golden invoices right. With less thinking it confused similar items more often.
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_THINKING: Thinking = "medium"
+# Summing up a few sentences needs less: about 1 s instead of 3 to 12 s, at a tenth of the cost.
+BRIEF_THINKING: Thinking = "minimal"
 
 
 class GeminiProvider(ModelProvider):
@@ -236,11 +243,7 @@ class GeminiProvider(ModelProvider):
         max_calls: int = MAX_LLM_CALLS,
         cache_dir: Path | None = None,
     ) -> None:
-        # The thinking level changes the answer, so it is part of the name.
-        super().__init__(
-            f"{model}:{thinking}", GEMINI_PRICES[model], max_calls=max_calls, cache_dir=cache_dir
-        )
-        self._model = model
+        super().__init__(model, GEMINI_PRICES[model], max_calls=max_calls, cache_dir=cache_dir)
         self._thinking = thinking
         self._timeout = timeout
         # The library would wait as long as the server asks for, so _send repeats the call itself.
@@ -251,6 +254,13 @@ class GeminiProvider(ModelProvider):
                 retry_options=types.HttpRetryOptions(attempts=1),
             ),
         )
+
+    def model_for(self, task: Task) -> str:
+        """The thinking level changes the answer, so it is part of the name."""
+        return f"{self.model}:{self._thinking_for(task)}"
+
+    def _thinking_for(self, task: Task) -> Thinking:
+        return BRIEF_THINKING if task == "synthesize_brief" else self._thinking
 
     def _send(self, request: ModelRequest) -> ModelReply:
         content: list[Any] = []
@@ -267,7 +277,7 @@ class GeminiProvider(ModelProvider):
                 }
             )
         answer = self._create(
-            model=self._model,
+            model=self.model,
             system_instruction=request.instructions,
             input=content,
             response_format={
@@ -275,7 +285,10 @@ class GeminiProvider(ModelProvider):
                 "mime_type": "application/json",
                 "schema": request.json_schema,
             },
-            generation_config={"thinking_level": self._thinking, "max_output_tokens": 8192},
+            generation_config={
+                "thinking_level": self._thinking_for(request.task),
+                "max_output_tokens": 8192,
+            },
             store=False,  # do not keep the invoice for later requests
         )
         if answer.status != "completed" or answer.usage is None:

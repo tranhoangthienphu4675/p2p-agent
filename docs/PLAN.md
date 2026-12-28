@@ -13,7 +13,7 @@
 | **G0** | Specification Freeze | Done | No | Spec `v1.3` committed & tagged `g0-spec-freeze` |
 | **G1** | Infra, Odoo 18, Seeding & MCP Gateway | PR 1 – PR 4 | **No (0 calls)** | 6 MCP tools pass contract/integration tests on live Odoo + `agent_db` |
 | **G2** | Matching, Advanced RAG, Extractor & HITL | PR 5 – PR 8 | Minimal (cached/free) | E2E happy path, variance + HITL (`REQUEST_INFO` + approve), and fraud hold work |
-| **G3** | Security, 80-Case Golden Eval & Ablations | PR 9 – PR 12 | Free Tier (rate-limited) | `F1–F16` 100% pass + all 11 KPI Release Gates met + 4 ablations logged |
+| **G3** | Security, 80-Case Golden Eval & Ablations | PR 9 – PR 12 | Free Tier (rate-limited) | `F1–F18` 100% pass + all 11 KPI Release Gates met + 4 ablations logged |
 | **G4** | Packaging, Docs & Portfolio Release | PR 13 | Smoke test only | Clean one-command setup, benchmark `README.md`, 3-min demo, tag `v1.0.0` |
 
 ---
@@ -138,18 +138,22 @@
 - [x] Verify extraction & normalization on the 10-case FATURA sample (`scripts/check_extraction.py`, `check_mapping.py`, `check_decisions.py`).
 
 ### PR 8: Module 5 — LangGraph State Machine, HITL & FastAPI/CLI (`src/agent/graph.py`, `src/api/`)
-- [ ] Build the 10-node LangGraph workflow backed by `langgraph-checkpoint-postgres` in `agent_db`:
-  - `INGEST_EXTRACT` -> `FETCH_ERP_CONTEXT` -> `PRE_MATCH_SAFETY_CHECK` -> `NORMALIZE_LINES` -> `DETERMINISTIC_MATCH` -> `POLICY_RAG` -> `HITL_PAUSE` -> `RESUME_AFTER_HITL` -> `WRITE_DRAFT_BILL` -> `AUDIT_FINALIZE`.
-- [ ] Add `synthesize_brief` and `verify_grounding` to `ModelProvider` for the Approval Brief.
-- [ ] Implement typed `hitl_reason` resume routing (Section 3.1), flag resets (`safety_checks_passed`, `match_completed`), and `decision_records` persistence.
-- [ ] Implement 4-point **Pre-Write Guard** (Section 3.2): both flags true, authz check, re-read Odoo bank/duplicate check (**F5**), re-run split check (**F16**).
-- [ ] Enforce checkpointed runtime caps (`max_graph_steps=20`, `max_hitl_rounds=3`, `max_llm_calls=8`) routing cap hits cleanly to `AUDIT_FINALIZE`.
-- [ ] Build FastAPI endpoints & CLI helper (`src/api/`):
-  - `POST /invoices` (submit invoice file/ID)
+- [x] Build the workflow for the automatic paths in `src/agent/graph.py` (bill, hold, duplicate), with the state in `agent_db` and `AUTO_APPROVED` in `decision_records`. An invoice in another currency than its order is a dispute (**F18**).
+- [x] Complete the LangGraph workflow (`HITL_PAUSE`, `RESUME_AFTER_HITL`) backed by `langgraph-checkpoint-postgres` in `agent_db`:
+  - `INGEST_EXTRACT` -> `FETCH_ERP_CONTEXT` -> `PRE_MATCH_SAFETY_CHECK` -> `NORMALIZE_LINES` -> `DETERMINISTIC_MATCH` -> `POLICY_RAG` -> `HITL_PAUSE` -> `RESUME_AFTER_HITL` -> `PRE_WRITE_GUARD` -> `WRITE_DRAFT_BILL` -> `AUDIT_FINALIZE`.
+- [x] Write the Approval Brief (`src/agent/brief.py`): points and clauses by code, a summary by `synthesize_brief`, checked by `verify_grounding` in code.
+- [x] Store the approver's answer with role and reason checks (`src/agent/approvals.py`), and continue the paused run from it.
+- [x] Implement typed `hitl_reason` resume routing (Section 3.1) and flag resets (`safety_checks_passed`, `match_completed`).
+- [x] Implement 4-point **Pre-Write Guard** (Section 3.2): both flags true, authz check, re-read Odoo bank/duplicate check (**F5**), re-run split check (**F16**).
+- [x] Compare quantities again inside `create_draft_vendor_bill`, one bill per order at a time (**F17**), and let `DIRECTOR` decide when no approval matrix applies.
+- [x] Enforce checkpointed runtime caps `max_graph_steps=20` and `max_llm_calls=8`, routing cap hits cleanly to `AUDIT_FINALIZE`.
+- [x] Enforce `max_hitl_rounds=3` in the same way.
+- [x] Build FastAPI endpoints & CLI helper (`src/api/`, `docs/03-contracts-mcp.md` Section 6):
+  - `POST /invoices` (submit invoice file), `GET /invoices/{thread_id}` (result), `POST /invoices/{thread_id}/continue` (after a crash)
   - `GET /approvals` & `GET /approvals/{thread_id}` (inspect brief & status)
   - `POST /approvals/{thread_id}` (`APPROVE` | `REJECT` | `REQUEST_INFO` with role validation & reason enforcement)
   - `POST /approvals/{thread_id}/info` (AP answers `REQUEST_INFO` without waking LLM or graph -> test **F15**)
-- [ ] Implement append-only `audit_logs` writer running on every terminal path.
+- [x] Write `audit_logs`: one row per step and a final row on every path.
 
 **G2 Exit Gate:** End-to-end manual run passes S1 (auto draft bill in Odoo UI), S4 + `REQUEST_INFO` + `APPROVE` (resumes from Postgres checkpoint into Odoo draft bill), S5 (dispute hold), and S9 (fraud hold).
 
@@ -159,10 +163,10 @@
 
 **Target Duration:** 1–2 weeks | **Focus:** Quantitative proof for portfolio/interviews
 
-### PR 9: Security Guardrails (`src/agent/guardrails.py`) & Full `F1–F16` Hard Gate Suite
+### PR 9: Security Guardrails (`src/agent/guardrails.py`) & Full `F1–F18` Hard Gate Suite
 - [ ] Enforce untrusted data isolation (delimit raw invoice text/footnotes inside XML/JSON data blocks in all prompts).
 - [ ] Implement indirect prompt injection pre-screen (regex/pattern rules + lightweight classifier) routing high-confidence hits directly to `HOLD_SECURITY` (`ESCALATED_FRAUD`).
-- [ ] Implement automated `tests/unit/test_control_flow_safety.py` verifying **all 16 hard-gate tests (`F1–F16`)** end-to-end against `FakeModelProvider` + `agent_db`/Odoo test fixtures.
+- [ ] Implement automated `tests/unit/test_control_flow_safety.py` verifying **all 18 hard-gate tests (`F1–F18`)** end-to-end against `FakeModelProvider` + `agent_db`/Odoo test fixtures.
 - [ ] Add fault-injection tests (malformed OCR output, Odoo RPC timeout, hitting `max_graph_steps`/`max_llm_calls` -> zero ERP writes, clean `AUDIT_FINALIZE`).
 
 ### PR 10: Scale Golden Dataset to 80 FATURA Cases
@@ -188,7 +192,7 @@
 - [ ] Run **Ablation 4 (Model Trade-off):** Fast low-cost model vs. stronger reasoning model (accuracy vs. P95 latency vs. estimated cost).
 - [ ] Diagnose failures from confusion matrix, tune prompts/chunking/reranker (never hardcode case IDs), and re-run full 80-case eval until **all 11 Release Gates pass**.
 
-**G3 Exit Gate:** `F1–F16` = 100% pass | Safety gates = `0.0%` error | Recall@5 >= `90%` | Faithfulness >= `95%` | Extraction F1 >= `95%` | Routing Accuracy >= `92%` | Injection Block >= `98%` | P95 <= `15s` | Mean Cost <= `$0.05` | 4 ablation tables saved in `benchmarks/`.
+**G3 Exit Gate:** `F1–F18` = 100% pass | Safety gates = `0.0%` error | Recall@5 >= `90%` | Faithfulness >= `95%` | Extraction F1 >= `95%` | Routing Accuracy >= `92%` | Injection Block >= `98%` | P95 <= `15s` | Mean Cost <= `$0.05` | 4 ablation tables saved in `benchmarks/`.
 
 ---
 
@@ -202,6 +206,6 @@
 - [ ] Write flagship `README.md`:
   - Business problem & architectural trust boundaries (Mermaid diagrams from `02-system-rfc.md`).
   - Quickstart commands.
-  - 80-case Golden Dataset benchmark table + 4 Ablation experiment results + `F1–F16` safety matrix.
+  - 80-case Golden Dataset benchmark table + 4 Ablation experiment results + `F1–F18` safety matrix.
 - [ ] Record 3-minute walkthrough video demonstrating: FATURA invoice intake -> HITL pause with cited Approval Brief -> `REQUEST_INFO` & `APPROVE` -> live Draft Vendor Bill inside Odoo Web UI -> live Prompt Injection / BEC Fraud hold.
 - [ ] Final check (`ruff`, `mypy --strict src/`, `pytest`), merge to `main`, and tag `v1.0.0`.

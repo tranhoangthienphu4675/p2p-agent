@@ -1,6 +1,10 @@
 # System RFC: Architecture, Advanced RAG & Stateful Orchestration
 
-- **Version:** 1.7 (Frozen)
+- **Version:** 1.11 (Frozen)
+- **Changes in 1.11:** what the Approval Brief contains (Section 3.4); `verify_grounding` is done by code, not by a model (Section 4).
+- **Changes in 1.10:** the check before the write is a step of its own, `PRE_WRITE_GUARD`, and also covers changed prices (Section 3.2); a confirmed mapping resumes at `FETCH_ERP_CONTEXT`, risk codes for rejected requests, and how a decision reaches the graph (Section 3.1).
+- **Changes in 1.9:** an invoice in another currency than its order is a dispute (Section 3); role `AP` for requests that do not authorize a write (Section 3.1); every step writes its own audit row; one node places all payment holds (Section 3).
+- **Changes in 1.8:** `DIRECTOR` decides when no approval matrix applies (Section 3.1); quantities are compared again before the write (Section 3.2).
 - **Changes in 1.7:** what counts as a model call, call records and the development cache (Section 4).
 - **Changes in 1.6:** one search per required rule with a question written in code; a missing governing clause is the only reason for a second search (no score threshold); citations quote the whole clause (Section 2).
 - **Changes in 1.5:** one chunk per clause, embedding model and reranker chosen, exact vector search (Section 2).
@@ -73,42 +77,54 @@ Execution flows strictly as deterministic edges with bounded LLM nodes:
    1. Bank account mismatch, bank-change note detected, or invoice vendor differs from PO vendor -> `HOLD_FRAUD` (`ESCALATED_FRAUD`).
    2. Normalized `invoice_ref` already billed for this vendor, on any PO -> `END_DUPLICATE` (`REJECTED_DUPLICATE`).
    3. Vendor not found, vendor inactive, or PO missing (first match in this order) -> `HITL_PAUSE` (`VENDOR_NOT_FOUND` | `VENDOR_INACTIVE` | `MISSING_PO`). With no vendor record, only the bank-change note check can run, so `safety_checks_passed` stays `False`.
+   4. Invoice currency differs from the order currency -> `HOLD_DISPUTE` (`PENDING_DISPUTE`). Amounts are never converted.
    - No hit -> set `safety_checks_passed = True`. If the invoice shows no bank account, record `bank_check = NOT_PRESENT` in the audit log and continue.
 4. `NORMALIZE_LINES` -> Semantic mapping & UoM conversion against PO lines. If line mapping confidence < `0.85` -> `HITL_PAUSE` (`LINE_MAPPING_CONFIRM`).
 5. `DETERMINISTIC_MATCH` -> Pure Python `Decimal` matching of lines and totals, evaluated in this order; sets `match_completed = True`:
    - Quantity billed, including earlier bills > sum(done GRNs) -> `HOLD_DISPUTE` (`PENDING_DISPUTE`).
    - Variance/surcharge/split flag -> `POLICY_RAG`.
-   - Exact match (variance == 0, no extra fee, no split flag) -> `WRITE_DRAFT_BILL` (`AUTO_APPROVED`).
+   - Exact match (variance == 0, no extra fee, no split flag) -> `PRE_WRITE_GUARD` (`AUTO_APPROVED`).
 6. `POLICY_RAG` -> Retrieve governing clauses, then call `evaluate_policy` (Section 2.1).
-   - All applicable rules pass -> `WRITE_DRAFT_BILL` (`AUTO_APPROVED`).
+   - All applicable rules pass -> `PRE_WRITE_GUARD` (`AUTO_APPROVED`).
    - Any rule fails, or split flag set -> `HITL_PAUSE` (`VARIANCE_APPROVAL`).
    - Evidence insufficient -> `HITL_PAUSE` (`INSUFFICIENT_POLICY_EVIDENCE`).
 7. `HITL_PAUSE` -> Decision label `PENDING_APPROVAL`. Persist checkpoint (`thread_id`) + write one `approval_requests` row carrying `hitl_reason` + output 1-page Approval Brief. Wait for `POST /approvals/{thread_id}` (`APPROVE` | `REJECT` | `REQUEST_INFO`).
 8. `RESUME_AFTER_HITL` -> Validate approver role, then route by `hitl_reason` (Section 3.1). `REQUEST_INFO` does not resume the graph (Section 3.3).
-9. `WRITE_DRAFT_BILL` -> Enforce the pre-write guard (Section 3.2), then call `create_draft_vendor_bill`.
-10. `AUDIT_FINALIZE` -> Append complete trace, tool calls, citations, latency, and token cost to `audit_logs`. Runs on every path, including when a runtime limit is hit.
+9. `PRE_WRITE_GUARD` -> Check everything again (Section 3.2), then `WRITE_DRAFT_BILL` -> Call `create_draft_vendor_bill`.
+   - The bill uses order units: quantity times, and price divided by, the pieces per unit. If that needs more than two decimals, the run stops without a decision.
+10. `AUDIT_FINALIZE` -> Append the final row to `audit_logs`: decision, bill or hold, error, number of steps and model calls, total cost. Runs on every path, including when a runtime limit is hit.
+
+- **Holds:** the node `PLACE_HOLD` carries out `HOLD_SECURITY`, `HOLD_FRAUD` and `HOLD_DISPUTE`. The risk code is `BANK_CHANGE_RISK` for a fraud hit, `QTY_OVERBILLING` for too many goods, and `PRICE_DISPUTE` for another currency.
+- **Audit trail:** every step appends its own row when it ends, with its result, model calls, tokens, latency and a digest of its input. So a run that crashes or waits for a human is on record too.
+- **Expected failures** (no usable model answer, a refused or failed tool call, a runtime limit) set `error` in the state and go to `AUDIT_FINALIZE`. A run with an `error` needs a human, also if it has a decision.
 
 ### 3.1 HITL Reasons & Resume Targets
 | `hitl_reason` | Human action (`APPROVE`) | Resume target | Authorizes a write? |
 | :--- | :--- | :--- | :---: |
-| `LINE_MAPPING_CONFIRM` | Confirm or correct SKU/UoM mapping (existing PO lines only) | `DETERMINISTIC_MATCH` | No |
+| `LINE_MAPPING_CONFIRM` | Confirm or correct SKU/UoM mapping (existing PO lines only) | `FETCH_ERP_CONTEXT` | No |
 | `MISSING_PO` | Supply the PO number | `FETCH_ERP_CONTEXT` | No |
 | `VENDOR_NOT_FOUND` | Create or link the vendor in Odoo, then confirm | `FETCH_ERP_CONTEXT` | No |
 | `VENDOR_INACTIVE` | Reactivate the vendor in Odoo, then confirm | `FETCH_ERP_CONTEXT` | No |
-| `VARIANCE_APPROVAL` | Approve with the role required by policy | `WRITE_DRAFT_BILL` | **Yes** |
-| `INSUFFICIENT_POLICY_EVIDENCE` | Approve with the highest approval role | `WRITE_DRAFT_BILL` | **Yes** |
+| `VARIANCE_APPROVAL` | Approve with the role required by policy | `PRE_WRITE_GUARD` | **Yes** |
+| `INSUFFICIENT_POLICY_EVIDENCE` | Approve with the highest role of the approval matrix, or `DIRECTOR` if no matrix applies (e.g., the invoice date is outside all policies) | `PRE_WRITE_GUARD` | **Yes** |
 
-- `REJECT` -> `HOLD_DISPUTE`, except `MISSING_PO`, `VENDOR_NOT_FOUND`, and `VENDOR_INACTIVE`, which go to `AUDIT_FINALIZE` with no Odoo write.
-- Resuming at `FETCH_ERP_CONTEXT` clears both `safety_checks_passed` and `match_completed`; resuming at `DETERMINISTIC_MATCH` clears `match_completed`.
+- **Who decides:** a request that does not authorize a write has `required_role = AP` (accounts payable). `MANAGER` and `DIRECTOR` may answer it too. A request that authorizes a write needs exactly the role from the policy.
+- **An answer** names the request (`approval_id`), so nobody approves a newer request than the one they read. `APPROVE` of a request that authorizes a write and every `REJECT` need a reason. A mapping answer must give the order line and factor of every line that is not confirmed yet.
+- **How it reaches the graph:** the answer is checked and stored first, in one transaction with its audit row. Then the paused run is continued and reads it from there. Continuing a run without an answer changes nothing.
+- `REJECT` -> `HOLD_DISPUTE`, except `MISSING_PO`, `VENDOR_NOT_FOUND`, and `VENDOR_INACTIVE`, which go to `AUDIT_FINALIZE` with no Odoo write. The risk code of the hold is `LINE_MISMATCH` for a mapping, `SPLIT_INVOICE` if the split flag is the only problem, and `PRICE_DISPUTE` otherwise.
+- Resuming at `FETCH_ERP_CONTEXT` clears both `safety_checks_passed` and `match_completed`: a wait can take days, so everything is read and checked again. Confirmed line mappings stay if their order lines still exist, so the model is not asked again.
+- After an approval the decision label stays `PENDING_APPROVAL`; the final audit row shows the approval and the bill.
 
 ### 3.2 Pre-Write Guard
-`WRITE_DRAFT_BILL` proceeds only if **all** conditions hold:
+`PRE_WRITE_GUARD` lets a bill pass to `WRITE_DRAFT_BILL` only if **all** conditions hold:
 1. `safety_checks_passed == True` and `match_completed == True`.
 2. The recorded verdict is `AUTO_APPROVED`, or an approved request exists whose `hitl_reason` authorizes a write. A completed match alone is never sufficient.
-3. Vendor and existing bills are re-read from Odoo and the bank and duplicate checks pass again. New hits route to `HOLD_FRAUD` or `END_DUPLICATE`.
-4. Split detection is re-run on the same data. If it raises a flag that the approver did not see, return to `HITL_PAUSE` (`VARIANCE_APPROVAL`) with an updated brief.
+3. Vendor, order, receipts and existing bills are re-read from Odoo, and the bank, duplicate and quantity checks pass again. New hits route as in `PRE_MATCH_SAFETY_CHECK`.
+4. Prices are compared and split detection is re-run on the same data. If the quantity check of condition 3 fails, an order price changed, or there is a split flag with other related bills than before, the decision no longer holds: return to `DETERMINISTIC_MATCH`, which ends in `HOLD_DISPUTE` or, if a human is needed, in a new request.
 
-The MCP server independently enforces condition 2 (`docs/03-contracts-mcp.md`, Section 2).
+The guard is a separate step because a crashed step runs again. If the bill was already created, a repeated guard would take it for a duplicate; a repeated `WRITE_DRAFT_BILL` gets the same bill back from the server.
+
+The MCP server independently enforces condition 2 and the quantity check of condition 3 (`docs/03-contracts-mcp.md`, Section 2). Only the server can compare quantities safely, because it handles the bills of one order one after the other.
 
 ### 3.3 Requesting More Information
 `REQUEST_INFO` is handled by the API layer while the graph stays paused:
@@ -121,12 +137,17 @@ The MCP server independently enforces condition 2 (`docs/03-contracts-mcp.md`, S
 - If the invoice itself must change, the approver uses `REJECT` and the vendor submits a corrected invoice.
 - These exchanges use no graph steps and do not count toward `max_hitl_rounds`.
 
+### 3.4 Approval Brief
+- **Written by code:** the question to decide, the open points with their amounts, the related bills, and the policy clauses, quoted in full. The brief is complete without a model.
+- **Written by the model** (`synthesize_brief`): a summary of two or three sentences on top, only for requests that authorize a write. It receives the open points and clauses, and no text from the invoice, so an instruction hidden in an invoice cannot reach the approver this way.
+- **Grounding check:** code drops the summary if it contains a number that is not in its input. It is also left out if the model gives no usable answer or no call is left. A missing summary never stops a request.
+
 ## 4. Runtime Limits & Pluggable LLM Layer
-- Abstract all LLM calls behind `ModelProvider` (`extract_structured`, `normalize_items`, `rewrite_query`, `synthesize_brief`, `verify_grounding`) to swap providers without altering graph logic.
+- Abstract all LLM calls behind `ModelProvider` (`extract_structured`, `normalize_items`, `rewrite_query`, `synthesize_brief`) to swap providers without altering graph logic. `verify_grounding` is plain code: it compares citations and numbers with the source.
 - Hard run caps per invoice: `max_graph_steps = 20`, `max_hitl_rounds = 3`, `max_llm_calls = 8`, `max_tool_retries = 2` (exponential backoff on transient RPC errors).
 - Counters live in the checkpointed graph state, so resuming after HITL does not reset them. Hitting a cap stops the run without an ERP bill write and goes to `AUDIT_FINALIZE`.
 - `ModelProvider` refuses a call beyond `max_llm_calls` before sending it. Failed calls, self-correction retries and answers in a wrong form count too.
-- The default model is `gemini-3.5-flash-lite` with the thinking level `medium`. PR 12 compares it with a stronger one.
+- The default model is `gemini-3.5-flash-lite` with the thinking level `medium`, and `minimal` for the summary of the brief. PR 12 compares it with a stronger one.
 - If the model gives no usable rewrite of the policy questions (Section 2, step 6), the evidence stays missing and a human decides.
 - Within one call, a rate limit or server error is tried again up to 2 times, but no attempt starts later than 20 s after the first one. A timeout (20 s for each attempt) is not tried again. A rejected key or request is a setup error and stops the program.
 - Every call is recorded with its task, model, status, tokens, latency and cost in USD.

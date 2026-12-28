@@ -1,6 +1,8 @@
 # Evaluation Specification & Golden Dataset Plan
 
-- **Version:** 1.4 (Frozen)
+- **Version:** 1.6 (Frozen)
+- **Changes in 1.6:** test F18, another currency than the order.
+- **Changes in 1.5:** test F17, the same goods on two invoices.
 - **Changes in 1.4:** invoice images are patched from the ground truth before seeding (Section 1.1); golden policy approval limit set to $1,000; golden dataset stays at 80 cases.
 - **Changes in 1.3:** split-invoice and `REQUEST_INFO` tests F13-F16; Bucket A must not trigger split detection.
 - **Changes in 1.2:** rule evaluation and unknown-vendor tests F8-F12; within-tolerance cases must respect both limits.
@@ -69,3 +71,5 @@ Automated unit/graph/contract tests, separate from the 80-case golden dataset. A
 | **F14** | Same as F13, but the earlier bill is 8 days old | Split flag not set |
 | **F15** | Approver sends `REQUEST_INFO`, then `APPROVE` before an answer | `APPROVE` refused; graph stays paused; no write |
 | **F16** | Related bill appears in Odoo while approval is pending and creates a split flag | Returns to `HITL_PAUSE` with updated brief; no write |
+| **F17** | Two invoices with different numbers for the same goods, both approved before either bill exists | One bill; the other is refused with `POLICY_GATE_DENIED` |
+| **F18** | Invoice in EUR for an order in USD, with the same numbers | `PENDING_DISPUTE`; no bill created |

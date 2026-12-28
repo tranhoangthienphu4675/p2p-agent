@@ -9,7 +9,9 @@ import pytest
 from agent.extractor import (
     ExtractedLine,
     InvoiceSchema,
+    LineCorrection,
     LineMapping,
+    confirm_lines,
     map_lines,
     mapped_lines,
 )
@@ -301,3 +303,50 @@ def test_confidence_above_one_is_refused() -> None:
     provider = FakeModelProvider([reply({"confidence": 95})] * 3)
     with pytest.raises(InvalidOutput):
         map_lines(provider, invoice(PAPER), order(PAPER_ORDER))
+
+
+# --- Answers of a human ---
+
+
+def two_lines() -> tuple[list[LineMapping], PurchaseOrder]:
+    """Line 0 is recognised by its code, line 1 is still open."""
+    lines = invoice({"sku": "A", "description": "Paper"}, {"description": "Thing"})
+    purchase = order({"sku": "A", "name": "Paper"}, {"sku": "B", "name": "Pens"})
+    answer = reply({"position": 1, "line_id": None})
+    return map_lines(FakeModelProvider([answer]), lines, purchase), purchase
+
+
+def correct(position: int, line_id: int, po_units: str = "1.00") -> LineCorrection:
+    return LineCorrection.model_validate(
+        {"position": position, "line_id": line_id, "po_units": po_units}
+    )
+
+
+def test_a_human_completes_the_mapping() -> None:
+    mappings, purchase = two_lines()
+    first, second = confirm_lines(mappings, [correct(1, 12, "10.00")], purchase)
+    assert first == mappings[0]
+    assert (second.line_id, second.po_units, second.source) == (12, 10, "HUMAN")
+    assert second.confirmed
+
+
+def test_a_human_corrects_a_confirmed_line() -> None:
+    mappings, purchase = two_lines()
+    first, _ = confirm_lines(mappings, [correct(0, 12), correct(1, 11)], purchase)
+    assert (first.line_id, first.source) == (12, "HUMAN")
+
+
+@pytest.mark.parametrize(
+    ("corrections", "problem"),
+    [
+        ([], "line 1 needs"),
+        ([correct(0, 11)], "line 1 needs"),
+        ([correct(1, 99)], "not on order PO-1"),
+        ([correct(1, 12), correct(2, 12)], r"no lines \[2\]"),
+        ([correct(1, 12), correct(1, 11)], "given twice"),
+    ],
+)
+def test_incomplete_answers(corrections: list[LineCorrection], problem: str) -> None:
+    mappings, purchase = two_lines()
+    with pytest.raises(ValueError, match=problem):
+        confirm_lines(mappings, corrections, purchase)

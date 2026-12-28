@@ -11,7 +11,15 @@ import pytest
 from ingest_policies import POLICIES, read_corpus
 from pydantic import TypeAdapter, ValidationError
 
-from agent.matching import check_safety, evaluate_policy, governing_rule, match_invoice
+from agent.matching import (
+    NotBillable,
+    check_safety,
+    evaluate_policy,
+    governing_rule,
+    match_invoice,
+    needs_new_decision,
+    to_bill_lines,
+)
 from agent.models import (
     AnyRule,
     InvoiceHeader,
@@ -25,6 +33,7 @@ from agent.models import (
 )
 from golden.models import Case, Manifest
 from mcp_odoo_server.schemas import ExistingBill, GoodsReceipts, PurchaseOrder, VendorProfile
+from shared.types import BillLine
 
 DAY = date(2026, 3, 20)
 MANIFEST = Path(__file__).parents[2] / "data/golden/manifest.json"
@@ -266,6 +275,53 @@ def test_order_of_another_vendor() -> None:
 def test_human_reasons_in_order(active: bool, purchase: PurchaseOrder | None, reason: str) -> None:
     result = check_safety(header(), vendor(active=active), purchase, [])
     assert (result.decision, result.hitl_reason) == ("PENDING_APPROVAL", reason)
+
+
+def test_other_currency_is_a_dispute() -> None:
+    result = check_safety(header(currency="EUR"), vendor(), order("1.00"), [])
+    assert (result.hits, result.decision) == (["CURRENCY_MISMATCH"], "PENDING_DISPUTE")
+    assert not result.passed and result.hitl_reason is None
+
+
+def test_other_currency_is_the_least_important_hit() -> None:
+    duplicate = check_safety(
+        header(currency="EUR"), vendor(), order("1.00"), [bill(invoice_ref="INV-1")]
+    )
+    assert duplicate.decision == "REJECTED_DUPLICATE"
+    assert check_safety(header(currency="EUR"), None, order("1.00"), []).hitl_reason == (
+        "VENDOR_NOT_FOUND"
+    )
+
+
+# --- Bill lines ---
+
+
+def bill_lines(qty: str, unit_price: str, po_units: str) -> list[BillLine]:
+    line = {"line_id": 1, "qty": qty, "unit_price": unit_price, "po_units": po_units}
+    return to_bill_lines([InvoiceLine.model_validate(line)], [], order("1.00"))
+
+
+def test_bill_uses_the_unit_of_the_order() -> None:
+    (line,) = bill_lines("4.00", "56.10", "5")
+    assert (line.line_id, line.description) == (1, "item")
+    assert (line.qty, line.unit_price) == (Decimal(20), Decimal("11.22"))
+
+
+@pytest.mark.parametrize(
+    ("qty", "unit_price", "po_units"),
+    [("1.00", "10.01", "10"), ("1.00", "10.00", "3"), ("0.01", "10.00", "0.5")],
+)
+def test_bill_is_never_rounded(qty: str, unit_price: str, po_units: str) -> None:
+    with pytest.raises(NotBillable, match="more than two decimals"):
+        bill_lines(qty, unit_price, po_units)
+
+
+def test_surcharge_is_a_bill_line_without_order_line() -> None:
+    fee = Surcharge.model_validate({"surcharge_type": "FREIGHT", "amount": "40.00"})
+    (line,) = to_bill_lines([], [fee], order("1.00"))
+    assert line == BillLine(
+        line_id=None, description="FREIGHT surcharge", qty=Decimal(1), unit_price=Decimal(40)
+    )
 
 
 def test_results_survive_a_checkpoint() -> None:
@@ -590,7 +646,18 @@ def test_exact_match_still_needs_the_split_rules(rules: list[AnyRule]) -> None:
 def test_order_without_department_tag_goes_to_a_human() -> None:
     result = evaluate(match(["100.00"], ["100.00"], department=None))
     assert result.hitl_reason == "INSUFFICIENT_POLICY_EVIDENCE"
-    assert result.required_role is None
+    assert result.required_role == "DIRECTOR"
+
+
+def test_an_invoice_outside_all_policies_goes_to_the_director() -> None:
+    expired = [item.model_copy(update={"effective_to": date(2025, 12, 31)}) for item in RULES]
+    matched = match(["100.00"], ["100.00"], rules=expired)
+    result = evaluate(matched, expired)
+    assert (result.decision, result.hitl_reason, result.required_role) == (
+        "PENDING_APPROVAL",
+        "INSUFFICIENT_POLICY_EVIDENCE",
+        "DIRECTOR",
+    )
 
 
 # --- Split invoices ---
@@ -744,3 +811,31 @@ def test_golden_case(case: Case) -> None:
         return
     result = evaluate((matched, purchase), rules)
     assert (result.decision, result.hitl_reason) == (case.decision, case.hitl_reason)
+
+
+# --- The check before the write ---
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        ([], [], False),
+        ([], [bill("10.00")], False),  # another bill, but far from the next tier
+        ([], [bill("4995.00")], True),
+        ([bill("4995.00")], [bill("4995.00")], False),  # the approver has seen it
+        ([bill("4995.00")], [bill("4995.00"), bill("4995.00", bill_id=8)], True),
+        ([bill("4995.00")], [], False),
+    ],
+)
+def test_f16_related_bills_since_the_decision(
+    before: list[ExistingBill], after: list[ExistingBill], expected: bool
+) -> None:
+    decided, _ = match(["10.00"], ["10.00"], bills=before)
+    now, _ = match(["10.00"], ["10.00"], bills=after)
+    assert needs_new_decision(decided, now) == expected
+
+
+def test_order_price_since_the_decision() -> None:
+    decided, _ = match(["10.00"], ["10.50"])
+    now, _ = match(["10.40"], ["10.50"])
+    assert needs_new_decision(decided, now)

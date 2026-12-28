@@ -5,7 +5,7 @@ Pure functions without LLM or I/O (docs/02-system-rfc.md, Sections 2.1, 2.2 and 
 
 import unicodedata
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import date
 from decimal import (
     ROUND_HALF_UP,
@@ -18,6 +18,8 @@ from decimal import (
     localcontext,
 )
 from typing import Literal
+
+from pydantic import ValidationError
 
 from agent.models import (
     AnyRule,
@@ -47,7 +49,10 @@ from mcp_odoo_server.schemas import (
     VendorProfile,
 )
 from shared.hashing import normalize_invoice_ref
-from shared.types import Decision, HitlReason
+from shared.types import BillLine, Decision, HitlReason
+
+HIGHEST_ROLE = "DIRECTOR"  # decides when no approval matrix applies
+AP_ROLE = "AP"  # accounts payable: answers requests that do not authorize a write
 
 # Clause numbers repeat between documents, so a clause is identified by (doc_id, clause_id).
 ClauseRef = tuple[str, str]
@@ -56,6 +61,11 @@ ClauseRef = tuple[str, str]
 _EXACT = Context(prec=150, traps=[Inexact, InvalidOperation, DivisionByZero, Overflow])
 
 _CENTS = Context(prec=150, rounding=ROUND_HALF_UP)
+
+
+class NotBillable(Exception):
+    """The invoice cannot be entered in the unit of the order without rounding."""
+
 
 # From the most to the least important hit.
 _SAFETY_ROUTES: dict[SafetyHit, tuple[Decision, HitlReason | None]] = {
@@ -66,6 +76,7 @@ _SAFETY_ROUTES: dict[SafetyHit, tuple[Decision, HitlReason | None]] = {
     "VENDOR_NOT_FOUND": ("PENDING_APPROVAL", "VENDOR_NOT_FOUND"),
     "VENDOR_INACTIVE": ("PENDING_APPROVAL", "VENDOR_INACTIVE"),
     "MISSING_PO": ("PENDING_APPROVAL", "MISSING_PO"),
+    "CURRENCY_MISMATCH": ("PENDING_DISPUTE", None),
 }
 
 
@@ -85,6 +96,8 @@ def check_safety(
         hits.add("BANK_MISMATCH")
     if order is None:
         hits.add("MISSING_PO")
+    elif invoice.currency != order.currency:
+        hits.add("CURRENCY_MISMATCH")
     if vendor is None:
         hits.add("VENDOR_NOT_FOUND")
     else:
@@ -126,8 +139,10 @@ def match_invoice(
         raise ValueError(f"lines {sorted(unknown)} are not on order {order.po_number}")
 
     with localcontext(_EXACT):
+        billed: defaultdict[int, Decimal] = defaultdict(Decimal)
         prices = []
         for line in lines:
+            billed[line.line_id] += line.qty * line.po_units
             ordered_price = order_lines[line.line_id].unit_price * line.po_units
             prices.append(
                 LinePrice(
@@ -144,7 +159,7 @@ def match_invoice(
         line_total += _sum(fees.values())
         invoice_total = max(invoice.total_amount, line_total)
         return MatchResult(
-            overbilled=_find_overbilled(lines, order, receipts),
+            overbilled=find_overbilled(billed, order, receipts),
             prices=prices,
             total_variance=_sum(price.variance for price in prices),
             surcharges=dict(fees),
@@ -154,6 +169,15 @@ def match_invoice(
                 invoice_total, invoice.invoice_date, order.department, vendor_bills, rules
             ),
         )
+
+
+def needs_new_decision(decided: MatchResult, now: MatchResult) -> bool:
+    """Whether the quantities, order prices or related bills behind a decision have changed.
+
+    Related bills matter only with a split flag.
+    """
+    other_bills = now.split.suspected is not False and now.split != decided.split
+    return bool(now.overbilled) or now.prices != decided.prices or other_bills
 
 
 def detect_split(
@@ -215,7 +239,7 @@ def evaluate_policy(
         return PolicyResult(
             decision="PENDING_APPROVAL",
             hitl_reason="INSUFFICIENT_POLICY_EVIDENCE",
-            required_role=matrix.params.tiers[-1].required_role if matrix else None,
+            required_role=matrix.params.tiers[-1].required_role if matrix else HIGHEST_ROLE,
             rule_ids=[rule.rule_id for rule in found],
             failures=[],
             missing_evidence=sorted(missing),
@@ -286,6 +310,44 @@ def governing_rule[R: AnyRule](
     return candidates[0] if len(candidates) == 1 else None
 
 
+def to_bill_lines(
+    lines: Sequence[InvoiceLine], surcharges: Sequence[Surcharge], order: PurchaseOrder
+) -> list[BillLine]:
+    """The lines of the bill in order units, with the item names of the order.
+
+    Raises NotBillable if Odoo would have to round a quantity or price.
+    """
+    names = {line.line_id: line.name for line in order.lines}
+    result = []
+    for line in lines:
+        try:
+            with localcontext(_EXACT):
+                qty, unit_price = line.qty * line.po_units, line.unit_price / line.po_units
+            result.append(
+                BillLine(
+                    line_id=line.line_id,
+                    description=names[line.line_id],
+                    qty=qty,
+                    unit_price=unit_price,
+                )
+            )
+        except (Inexact, ValidationError) as error:
+            raise NotBillable(
+                f"{names[line.line_id]!r}: {line.qty} x {line.unit_price} with {line.po_units} "
+                "order units each needs more than two decimals"
+            ) from error
+    result += [
+        BillLine(
+            line_id=None,
+            description=f"{surcharge.surcharge_type} surcharge",
+            qty=Decimal(1),
+            unit_price=surcharge.amount,
+        )
+        for surcharge in surcharges
+    ]
+    return result
+
+
 def _check_bank(
     bank_account: str | None, vendor: VendorProfile | None
 ) -> Literal["MATCH", "MISMATCH", "NOT_PRESENT", "NOT_CHECKED"]:
@@ -315,18 +377,20 @@ def _find_duplicates(invoice_ref: str, vendor_bills: Sequence[ExistingBill]) -> 
     ]
 
 
-def _find_overbilled(
-    lines: Sequence[InvoiceLine], order: PurchaseOrder, receipts: GoodsReceipts
+def find_overbilled(
+    quantities: Mapping[int, Decimal], order: PurchaseOrder, receipts: GoodsReceipts
 ) -> list[OverbilledItem]:
-    """Compare per product, since receipts name the product and not the order line.
+    """Quantities per order line, in order units, against the receipts and the earlier bills.
+
+    Compares per product, since receipts name the product and not the order line.
 
     Receipts in another unit than the order or without a SKU cannot be compared and do not count.
     """
     order_lines = {line.line_id: line for line in order.lines}
     billed: defaultdict[tuple[str | None, str], Decimal] = defaultdict(Decimal)
-    for line in lines:
-        order_line = order_lines[line.line_id]
-        billed[order_line.sku, order_line.uom] += line.qty * line.po_units
+    for line_id, quantity in quantities.items():
+        order_line = order_lines[line_id]
+        billed[order_line.sku, order_line.uom] += quantity
     invoiced: defaultdict[tuple[str | None, str], Decimal] = defaultdict(Decimal)
     for order_line in order.lines:
         # A credit note without a bill must not allow more than was received.

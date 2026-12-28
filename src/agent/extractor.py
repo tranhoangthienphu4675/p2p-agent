@@ -17,6 +17,7 @@ from agent.models import (
     InvoiceAmount,
     InvoiceHeader,
     InvoiceLine,
+    InvoiceRef,
     PositiveAmount,
     Surcharge,
     Text,
@@ -61,7 +62,7 @@ class ExtractedCharge(ContractModel):
 
 class InvoiceSchema(ContractModel):
     vendor_name: Text = Field(description="Company that issued the invoice, not the buyer")
-    invoice_number: Text
+    invoice_number: InvoiceRef
     invoice_date: date = Field(description="YYYY-MM-DD; not the due date")
     po_number: Text | None = Field(description="Purchase order number of the buyer")
     currency: Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")] = Field(
@@ -187,12 +188,20 @@ class LineMapping(ContractModel):
     line_id: int | None
     po_units: Annotated[Money, Field(gt=0)]  # order units in one invoice unit
     confidence: Annotated[float, Field(ge=0, le=1)]
-    source: Literal["EXACT", "MODEL"]
+    source: Literal["EXACT", "MODEL", "HUMAN"]
     problem: str | None  # why a human has to look at it
 
     @property
     def confirmed(self) -> bool:
         return self.line_id is not None and self.confidence >= MIN_CONFIDENCE
+
+
+class LineCorrection(ContractModel):
+    """What a human says about one invoice line."""
+
+    position: int
+    line_id: int
+    po_units: Annotated[Money, Field(gt=0, max_digits=15)]
 
 
 class _LineAnswer(ContractModel):
@@ -257,6 +266,38 @@ def map_lines(
                 [invoice.lines[position].unit or "", *package_notes],
             )
     return [mappings[position] for position in range(len(invoice.lines))]
+
+
+def confirm_lines(
+    mappings: Sequence[LineMapping], corrections: Sequence[LineCorrection], order: PurchaseOrder
+) -> list[LineMapping]:
+    """The mappings with the answer of a human. Raises ValueError if a line is still open."""
+    answers = {correction.position: correction for correction in corrections}
+    if len(answers) < len(corrections):
+        raise ValueError("a line is given twice")
+    if unknown := answers.keys() - {mapping.position for mapping in mappings}:
+        raise ValueError(f"the invoice has no lines {sorted(unknown)}")
+    result = []
+    for mapping in mappings:
+        if answer := answers.get(mapping.position):
+            mapping = LineMapping(
+                position=answer.position,
+                line_id=answer.line_id,
+                po_units=answer.po_units,
+                confidence=1,
+                source="HUMAN",
+                problem=None,
+            )
+        if not mapping.confirmed:
+            raise ValueError(f"line {mapping.position} needs an order line and po_units")
+        result.append(mapping)
+    if not are_on_order(result, order):
+        raise ValueError(f"a line_id is not on order {order.po_number}")
+    return result
+
+
+def are_on_order(mappings: Sequence[LineMapping], order: PurchaseOrder) -> bool:
+    return {mapping.line_id for mapping in mappings} <= {line.line_id for line in order.lines}
 
 
 def mapped_lines(invoice: InvoiceSchema, mappings: Sequence[LineMapping]) -> list[InvoiceLine]:

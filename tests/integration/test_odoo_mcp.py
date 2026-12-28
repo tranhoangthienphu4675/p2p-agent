@@ -41,10 +41,12 @@ def odoo() -> OdooClient:
     return client
 
 
-def call_many(odoo: OdooClient, name: str, arguments: dict[str, Any], n: int) -> list[Any]:
+def call_all(odoo: OdooClient, name: str, calls: list[dict[str, Any]]) -> list[Any]:
+    """Call the tool with all these arguments at the same time."""
+
     async def run() -> list[CallToolResult]:
         async with Client(build_server(odoo, DB_URL)) as client:
-            return await asyncio.gather(*(client.call_tool(name, arguments) for _ in range(n)))
+            return await asyncio.gather(*(client.call_tool(name, call) for call in calls))
 
     return [
         str(result.content) if result.is_error else result.structured_content
@@ -54,7 +56,7 @@ def call_many(odoo: OdooClient, name: str, arguments: dict[str, Any], n: int) ->
 
 def call(odoo: OdooClient, name: str, **arguments: Any) -> Any:
     """The structured result, or the error text."""
-    return call_many(odoo, name, arguments, 1)[0]
+    return call_all(odoo, name, [arguments])[0]
 
 
 # --- Read tools ---
@@ -251,6 +253,16 @@ def record_human_decision(
 
 @pytest.fixture
 def invoice(odoo: OdooClient) -> Iterator[Invoice]:
+    yield from temporary_invoice(odoo)
+
+
+@pytest.fixture
+def other_invoice(odoo: OdooClient) -> Iterator[Invoice]:
+    """For the same goods as `invoice`, under another number."""
+    yield from temporary_invoice(odoo)
+
+
+def temporary_invoice(odoo: OdooClient) -> Iterator[Invoice]:
     order = call(odoo, "get_purchase_order", po_number=CLEAN.truth.po_number)
     created = Invoice(odoo, order["vendor_id"], order)
     yield created
@@ -326,6 +338,44 @@ def test_goods_cannot_be_billed_again_under_another_number(invoice: Invoice) -> 
     assert match_again().overbilled == []
 
 
+@pytest.mark.parametrize("at_the_same_time", [False, True])
+def test_f17_same_goods_approved_twice_are_billed_once(
+    invoice: Invoice, other_invoice: Invoice, at_the_same_time: bool
+) -> None:
+    both = [invoice.arguments(), other_invoice.arguments()]
+    record_auto_approval(invoice, both[0])
+    hashed = payload_hash(both[1])  # not even a human can approve goods that were not received
+    both[1]["approval_id"] = record_human_decision(
+        other_invoice, "VARIANCE_APPROVAL", "APPROVE", hashed
+    )
+    if at_the_same_time:
+        results = call_all(invoice.odoo, "create_draft_vendor_bill", both)
+    else:
+        results = [create(invoice, arguments) for arguments in both]
+
+    refused = [result for result in results if isinstance(result, str)]
+    assert len(refused) == 1
+    assert "POLICY_GATE_DENIED: more billed than received" in refused[0]
+    assert len(invoice.bills() + other_invoice.bills()) == 1
+
+
+def test_a_repeated_call_is_no_second_bill_for_the_goods(invoice: Invoice) -> None:
+    arguments = invoice.arguments()
+    record_auto_approval(invoice, arguments)
+    first = create(invoice, arguments)
+    assert create(invoice, arguments) == first | {"replayed": True}
+
+
+def test_more_than_received_is_refused(invoice: Invoice) -> None:
+    arguments = invoice.arguments()
+    line = arguments["lines"][0]
+    # Two lines of the same product count together.
+    arguments["lines"].append(line | {"qty": "0.01"})
+    record_auto_approval(invoice, arguments)
+    assert "POLICY_GATE_DENIED: more billed than received" in create(invoice, arguments)
+    assert invoice.bills() == []
+
+
 def test_no_approval(invoice: Invoice) -> None:
     assert "POLICY_GATE_DENIED: " in create(invoice, invoice.arguments())
     assert invoice.bills() == []
@@ -376,7 +426,7 @@ def test_human_approval_authorizes_the_bill(invoice: Invoice, reason: str) -> No
 def test_concurrent_calls_create_one_bill(invoice: Invoice) -> None:
     arguments = invoice.arguments()
     record_auto_approval(invoice, arguments)
-    results = call_many(invoice.odoo, "create_draft_vendor_bill", arguments, 6)
+    results = call_all(invoice.odoo, "create_draft_vendor_bill", [arguments] * 6)
     assert len(invoice.bills()) == 1
     assert len({result["bill_id"] for result in results}) == 1
     assert sorted(result["replayed"] for result in results) == [False] + [True] * 5
@@ -451,7 +501,7 @@ def holds(invoice: Invoice) -> list[Any]:
 
 def test_concurrent_holds_flag_the_order_once(invoice: Invoice) -> None:
     arguments = invoice.hold_arguments()
-    results = call_many(invoice.odoo, "place_payment_hold", arguments, 4)
+    results = call_all(invoice.odoo, "place_payment_hold", [arguments] * 4)
     ((message,), (activity,)) = invoice.notes()
     assert {result["erp_record_id"] for result in results} == {message["id"]}
     assert sorted(result["replayed"] for result in results) == [False, True, True, True]

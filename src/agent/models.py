@@ -4,13 +4,28 @@ from datetime import date
 from decimal import Decimal
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, StringConstraints, field_validator, model_validator
+from pydantic import AfterValidator, Field, StringConstraints, model_validator
 
 from mcp_odoo_server.schemas import Department, RiskCode
 from shared.hashing import normalize_invoice_ref
 from shared.types import Amount, ContractModel, Decision, HitlReason, Money
 
-Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+def _check_text(value: str) -> str:
+    if "\0" in value:  # PostgreSQL cannot store it
+        raise ValueError("text must not contain NUL characters")
+    return value
+
+
+def _check_ref(value: str) -> str:
+    normalize_invoice_ref(value)  # raises if nothing is left to compare
+    return value
+
+
+Text = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1), AfterValidator(_check_text)
+]
+InvoiceRef = Annotated[Text, AfterValidator(_check_ref)]
 # Invoice values are untrusted: the digit limit keeps every product exact (see matching.py).
 InvoiceAmount = Annotated[Amount, Field(max_digits=15)]
 SurchargeType = Annotated[
@@ -24,18 +39,12 @@ NonNegative = Annotated[Money, Field(ge=0)]
 
 
 class InvoiceHeader(ContractModel):
-    invoice_ref: Text
+    invoice_ref: InvoiceRef
     invoice_date: date
     currency: Text
     total_amount: InvoiceAmount
     bank_account: Text | None
     bank_change_note: bool  # the free text announces new payment details
-
-    @field_validator("invoice_ref")
-    @classmethod
-    def _check_ref(cls, value: str) -> str:
-        normalize_invoice_ref(value)  # raises if nothing is left to compare
-        return value
 
 
 class InvoiceLine(ContractModel):
@@ -142,6 +151,7 @@ SafetyHit = Literal[
     "VENDOR_NOT_FOUND",
     "VENDOR_INACTIVE",
     "MISSING_PO",
+    "CURRENCY_MISMATCH",
 ]
 
 
@@ -210,7 +220,7 @@ PolicyFailure = Literal[
 class PolicyResult(ContractModel):
     decision: Decision
     hitl_reason: HitlReason | None
-    required_role: str | None  # null if approved, or if no approval matrix applies
+    required_role: str | None  # null if approved
     rule_ids: list[str]
     failures: list[PolicyFailure]
     missing_evidence: list[RuleType]

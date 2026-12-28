@@ -1,20 +1,29 @@
 """The two gated write tools.
 
 Each write holds a database lock on its idempotency key from the first check until the key is
-recorded, so concurrent calls with the same key run one after the other.
+recorded, so concurrent calls with the same key run one after the other. A new bill also locks its
+order, so that two invoices for the same goods run one after the other.
 """
 
 import html
+from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date
+from decimal import Decimal
 from typing import Any, LiteralString
 
 import psycopg
 
+from agent.matching import find_overbilled
 from mcp_odoo_server.errors import ToolFailure
 from mcp_odoo_server.odoo_client import OdooClient, to_decimal
-from mcp_odoo_server.reads import find_order, list_existing_bills
+from mcp_odoo_server.reads import (
+    find_order,
+    get_purchase_order,
+    list_existing_bills,
+    list_goods_receipts,
+)
 from mcp_odoo_server.schemas import DraftBillResult, HoldResult, RiskCode
 from shared.hashing import (
     ActionType,
@@ -81,7 +90,10 @@ def create_draft_vendor_bill(
             bill_id = _find_bill(odoo, vendor_id, invoice_ref, key, payload_hash)
             replayed = bill_id is not None
             if bill_id is None:
-                order = _check_order(odoo, po_number, vendor_id, lines)
+                # Until the commit: a second bill for the order must see the quantities of this one.
+                _lock(conn, f"order {po_number}")
+                products = _check_order(odoo, po_number, vendor_id, lines)
+                _check_quantities(odoo, po_number, lines)
                 notes = [decision_summary, *(f"Policy: {citation}" for citation in citations)]
                 values = {
                     "move_type": "in_invoice",
@@ -90,7 +102,7 @@ def create_draft_vendor_bill(
                     "invoice_date": invoice_date.isoformat(),
                     "invoice_origin": po_number,
                     "narration": _to_html([*notes, _marker(key, payload_hash)]),
-                    "invoice_line_ids": [(0, 0, _bill_line(line, order)) for line in lines],
+                    "invoice_line_ids": [(0, 0, _bill_line(line, products)) for line in lines],
                 }
                 bill_id = odoo.execute("account.move", "create", values)
             _record(conn, key, action, bill_id, payload_hash)
@@ -148,8 +160,12 @@ def place_payment_hold(
 def _locked(agent_db_url: str, key: str) -> Iterator[psycopg.Connection]:
     """One transaction that holds the lock of this key and commits at the end."""
     with psycopg.connect(agent_db_url) as conn:
-        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (key,))
+        _lock(conn, key)
         yield conn
+
+
+def _lock(conn: psycopg.Connection, name: str) -> None:
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (name,))
 
 
 def _recorded(
@@ -228,6 +244,24 @@ def _check_order(
     if foreign or not lines:
         raise ToolFailure("POLICY_GATE_DENIED", f"lines that are not on the order: {foreign}")
     return products
+
+
+def _check_quantities(odoo: OdooClient, po_number: str, lines: list[BillLine]) -> None:
+    """Refuse to bill more than was received. The agent compared this too, but maybe days ago."""
+    quantities: defaultdict[int, Decimal] = defaultdict(Decimal)
+    for line in lines:
+        if line.line_id is not None:
+            quantities[line.line_id] += line.qty
+    overbilled = find_overbilled(
+        quantities, get_purchase_order(odoo, po_number), list_goods_receipts(odoo, po_number)
+    )
+    if overbilled:
+        details = ", ".join(
+            f"{item.sku}: {item.qty_billed} + {item.qty_invoiced} billed before, "
+            f"{item.qty_received} received"
+            for item in overbilled
+        )
+        raise ToolFailure("POLICY_GATE_DENIED", f"more billed than received ({details})")
 
 
 def _bill_line(line: BillLine, products: dict[int, int]) -> dict[str, Any]:
