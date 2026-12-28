@@ -1,6 +1,8 @@
 # System RFC: Architecture, Advanced RAG & Stateful Orchestration
 
-- **Version:** 1.4 (Frozen)
+- **Version:** 1.6 (Frozen)
+- **Changes in 1.6:** one search per required rule with a question written in code; a missing governing clause is the only reason for a second search (no score threshold); citations quote the whole clause (Section 2).
+- **Changes in 1.5:** one chunk per clause, embedding model and reranker chosen, exact vector search (Section 2).
 - **Changes in 1.4:** details of matching and policy evaluation (Section 2.3).
 - **Changes in 1.3:** split-invoice detection (Section 2.2) and `REQUEST_INFO` flow (Section 3.3).
 - **Changes in 1.2:** structured policy rules evaluated in code (Section 2.1); `VENDOR_NOT_FOUND` HITL reason.
@@ -21,18 +23,20 @@
 ## 2. Advanced Policy RAG Pipeline (Core Deep-Dive)
 **Division of labor:** RAG finds and cites the clause that applies; code reads the numbers from `policy_rules` and compares them. No LLM output ever supplies a threshold, tier, or comparison result.
 
-1. **Ingestion & Chunking:** Parse Markdown/PDF policy docs by structural heading and Markdown table boundary (never split an approval matrix table mid-row). Store parent-section reference for context expansion.
-2. **Required Metadata Schema per Chunk:** `doc_id`, `clause_id`, `version`, `effective_from`, `effective_to`, `status` (`ACTIVE` | `EXPIRED`), `department` (`ALL` | `PROD` | `IT` | `FIN`), `policy_type` (`TOLERANCE` | `APPROVAL_MATRIX` | `SURCHARGE` | `SPLIT` | `FRAUD`).
+1. **Ingestion & Chunking:** Parse Markdown/PDF policy docs by structural heading and Markdown table boundary (never split an approval matrix table mid-row). One clause is one chunk. Store parent-section reference for context expansion.
+2. **Required Metadata Schema per Chunk:** `doc_id`, `clause_id`, `version`, `effective_from`, `effective_to`, `status` (`ACTIVE` | `EXPIRED`), `department` (`ALL` | `PROD` | `IT` | `FIN`), `policy_type` (`TOLERANCE` | `APPROVAL_MATRIX` | `SURCHARGE` | `SPLIT` | `FRAUD`, or null for a clause that sets no rule).
 3. **Pre-Retrieval Hard Filter:** Always filter `status = 'ACTIVE'` AND `effective_from <= invoice_date <= effective_to` AND `department IN ('ALL', po.department)` BEFORE scoring.
-4. **Hybrid Retrieval + Fusion:** Execute parallel Dense Vector search (`pgvector` cosine) and Sparse Lexical search (`PostgreSQL tsvector` / BM25), fuse top-20 candidates via Reciprocal Rank Fusion (`RRF`, `k = 60`).
-5. **Reranking:** Re-score fused candidates using a lightweight cross-encoder/API reranker; retain top-5 chunks (`Context@5`).
-6. **Corrective RAG Loop (Max 2 Attempts):** Retrieval runs once per required `policy_type`. If the top rerank score falls below threshold or a governing clause (Section 2.1) is missing from `Context@5`, rewrite the query (e.g., expanding PO category + dollar tier) and re-run once for all missing types, with a single LLM rewrite call per invoice. If still insufficient, fail safe to `PENDING_APPROVAL` with `INSUFFICIENT_POLICY_EVIDENCE`.
-7. **Citation Contract:** Output must include verbatim `doc_id` + `clause_id` + short supporting excerpt; grounding check verifies every cited `clause_id` actually appeared in the retrieved context.
+4. **Hybrid Retrieval + Fusion:** Execute parallel Dense Vector search (`pgvector` cosine, exact, with `BAAI/bge-small-en-v1.5` embeddings) and Sparse Lexical search (`PostgreSQL tsvector`, clauses with any word of the question, ordered by `ts_rank`), fuse top-20 candidates via Reciprocal Rank Fusion (`RRF`, `k = 60`).
+5. **Reranking:** Re-score fused candidates using a lightweight cross-encoder (`Xenova/ms-marco-MiniLM-L-6-v2`); retain top-5 chunks (`Context@5`). Both models run locally on the CPU through `fastembed`, so the search sends no data to an outside service.
+6. **Corrective RAG Loop (Max 2 Attempts):** Retrieval runs once per required rule (Section 2.3), with a fixed question per rule type that names the PO department. The question contains no text from the invoice. If the governing clause (Section 2.1) is missing from the `Context@5` of its own search, rewrite the question and re-run once for all missing clauses, with a single LLM rewrite call per invoice. If still missing, fail safe to `PENDING_APPROVAL` with `INSUFFICIENT_POLICY_EVIDENCE`.
+   - No search runs for a rule type without exactly one governing rule, because there is no clause to find.
+   - There is no threshold on the rerank score: measured on the policy corpus, the scores of correct and wrong results overlap.
+7. **Citation Contract:** Output must include verbatim `doc_id` + `clause_id` + supporting excerpt; grounding check verifies that every cited clause actually appeared in the retrieved context and contains the excerpt. Citations made by code quote the whole clause, so no condition is left out; clauses are short.
 
 ### 2.1 Structured Policy Rules
 - **Source:** Each decision clause in `data/policies/` carries a human-written YAML rule block next to its text. Ingestion stores it in `agent_db.policy_rules`, and fails if a number in the rule does not appear in the clause text.
 - **Governing rule:** For each required rule type, code applies the same hard filter as step 3 and prefers a department-specific rule over `ALL`. Exactly one rule must remain; zero or several -> `INSUFFICIENT_POLICY_EVIDENCE`.
-- **Evidence check:** The governing rule's `clause_id` must appear in `Context@5`. This prevents auto-approval on a general rule when retrieval missed a stricter department addendum.
+- **Evidence check:** The governing rule's clause must appear in the `Context@5` of its own search. This prevents auto-approval on a general rule when retrieval missed a stricter department addendum.
 - **Evaluation** (`evaluate_policy` in `src/agent/matching.py`, pure function, inclusive limits):
 
 | Rule type | Passes when |

@@ -203,30 +203,8 @@ def evaluate_policy(
     """Apply the governing rules. Their clauses must be in `context`, the retrieved Context@5."""
     if match.decision is not None:
         raise ValueError(f"already decided: {match.decision}")
-    scope = (order.department, invoice_date)
-    matrix = governing_rule(ApprovalMatrixRule, rules, *scope)
-    tolerance = governing_rule(ToleranceRule, rules, *scope)
-    split = governing_rule(SplitRule, rules, *scope)
-    fee_rules = {
-        fee: governing_rule(
-            SurchargeRule,
-            [
-                rule
-                for rule in rules
-                if isinstance(rule, SurchargeRule) and rule.params.surcharge_type == fee
-            ],
-            *scope,
-        )
-        for fee in match.surcharges
-    }
-
-    required: list[tuple[RuleType, AnyRule | None]] = [("APPROVAL_MATRIX", matrix)]
-    if match.total_variance != 0:
-        required.append(("TOLERANCE", tolerance))
-    if match.split.suspected is not False:
-        required.append(("SPLIT", split))
-    required += [("SURCHARGE", rule) for rule in fee_rules.values()]
-
+    required = required_rules(match, order, invoice_date, rules)
+    matrix = governing_rule(ApprovalMatrixRule, rules, order.department, invoice_date)
     total = match.invoice_total if match.split.suspected is False else match.split.combined_total
     tier = _find_tier(matrix, total) if matrix else None
     found = [rule for _, rule in required if rule and (rule.doc_id, rule.clause_id) in context]
@@ -244,13 +222,14 @@ def evaluate_policy(
         )
 
     failures: list[PolicyFailure] = []
-    if match.total_variance != 0 and tolerance:
-        failures += _check_tolerance(match, tolerance)
+    for rule in found:
+        if isinstance(rule, ToleranceRule):
+            failures += _check_tolerance(match, rule)
     if any(
-        rule is None
-        or match.surcharges[fee] > rule.params.max_amount
+        match.surcharges[rule.params.surcharge_type] > rule.params.max_amount
         or (rule.params.requires_urgent and not order.is_urgent)
-        for fee, rule in fee_rules.items()
+        for rule in found
+        if isinstance(rule, SurchargeRule)
     ):
         failures.append("SURCHARGE")
     if not match.total_matches:
@@ -265,6 +244,28 @@ def evaluate_policy(
         failures=failures,
         missing_evidence=[],
     )
+
+
+def required_rules(
+    match: MatchResult, order: PurchaseOrder, invoice_date: date, rules: Sequence[AnyRule]
+) -> list[tuple[RuleType, AnyRule | None]]:
+    """The rules that this invoice needs; null where there is not exactly one in force."""
+    scope = (order.department, invoice_date)
+    required: list[tuple[RuleType, AnyRule | None]] = [
+        ("APPROVAL_MATRIX", governing_rule(ApprovalMatrixRule, rules, *scope))
+    ]
+    if match.total_variance != 0:
+        required.append(("TOLERANCE", governing_rule(ToleranceRule, rules, *scope)))
+    if match.split.suspected is not False:
+        required.append(("SPLIT", governing_rule(SplitRule, rules, *scope)))
+    for fee in match.surcharges:
+        of_type = [
+            rule
+            for rule in rules
+            if isinstance(rule, SurchargeRule) and rule.params.surcharge_type == fee
+        ]
+        required.append(("SURCHARGE", governing_rule(SurchargeRule, of_type, *scope)))
+    return required
 
 
 def governing_rule[R: AnyRule](
