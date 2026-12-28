@@ -1,6 +1,7 @@
 # System RFC: Architecture, Advanced RAG & Stateful Orchestration
 
-- **Version:** 1.10 (Frozen)
+- **Version:** 1.11 (Frozen)
+- **Changes in 1.11:** what the Approval Brief contains (Section 3.4); `verify_grounding` is done by code, not by a model (Section 4).
 - **Changes in 1.10:** the check before the write is a step of its own, `PRE_WRITE_GUARD`, and also covers changed prices (Section 3.2); a confirmed mapping resumes at `FETCH_ERP_CONTEXT`, risk codes for rejected requests, and how a decision reaches the graph (Section 3.1).
 - **Changes in 1.9:** an invoice in another currency than its order is a dispute (Section 3); role `AP` for requests that do not authorize a write (Section 3.1); every step writes its own audit row; one node places all payment holds (Section 3).
 - **Changes in 1.8:** `DIRECTOR` decides when no approval matrix applies (Section 3.1); quantities are compared again before the write (Section 3.2).
@@ -136,12 +137,17 @@ The MCP server independently enforces condition 2 and the quantity check of cond
 - If the invoice itself must change, the approver uses `REJECT` and the vendor submits a corrected invoice.
 - These exchanges use no graph steps and do not count toward `max_hitl_rounds`.
 
+### 3.4 Approval Brief
+- **Written by code:** the question to decide, the open points with their amounts, the related bills, and the policy clauses, quoted in full. The brief is complete without a model.
+- **Written by the model** (`synthesize_brief`): a summary of two or three sentences on top, only for requests that authorize a write. It receives the open points and clauses, and no text from the invoice, so an instruction hidden in an invoice cannot reach the approver this way.
+- **Grounding check:** code drops the summary if it contains a number that is not in its input. It is also left out if the model gives no usable answer or no call is left. A missing summary never stops a request.
+
 ## 4. Runtime Limits & Pluggable LLM Layer
-- Abstract all LLM calls behind `ModelProvider` (`extract_structured`, `normalize_items`, `rewrite_query`, `synthesize_brief`, `verify_grounding`) to swap providers without altering graph logic.
+- Abstract all LLM calls behind `ModelProvider` (`extract_structured`, `normalize_items`, `rewrite_query`, `synthesize_brief`) to swap providers without altering graph logic. `verify_grounding` is plain code: it compares citations and numbers with the source.
 - Hard run caps per invoice: `max_graph_steps = 20`, `max_hitl_rounds = 3`, `max_llm_calls = 8`, `max_tool_retries = 2` (exponential backoff on transient RPC errors).
 - Counters live in the checkpointed graph state, so resuming after HITL does not reset them. Hitting a cap stops the run without an ERP bill write and goes to `AUDIT_FINALIZE`.
 - `ModelProvider` refuses a call beyond `max_llm_calls` before sending it. Failed calls, self-correction retries and answers in a wrong form count too.
-- The default model is `gemini-3.5-flash-lite` with the thinking level `medium`. PR 12 compares it with a stronger one.
+- The default model is `gemini-3.5-flash-lite` with the thinking level `medium`, and `minimal` for the summary of the brief. PR 12 compares it with a stronger one.
 - If the model gives no usable rewrite of the policy questions (Section 2, step 6), the evidence stays missing and a human decides.
 - Within one call, a rate limit or server error is tried again up to 2 times, but no attempt starts later than 20 s after the first one. A timeout (20 s for each attempt) is not tried again. A rejected key or request is a setup error and stops the program.
 - Every call is recorded with its task, model, status, tokens, latency and cost in USD.

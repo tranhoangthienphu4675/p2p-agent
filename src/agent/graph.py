@@ -28,6 +28,7 @@ from psycopg.types.json import Jsonb
 from pydantic_core import to_jsonable_python
 
 from agent.approvals import WRITE_REASONS, Answer, load_answer, open_request
+from agent.brief import HIT_TEXTS, QUESTIONS, open_request_points, policy_points, summarize
 from agent.extractor import (
     InvoiceSchema,
     LineMapping,
@@ -47,7 +48,7 @@ from agent.matching import (
     required_rules,
     to_bill_lines,
 )
-from agent.models import MatchResult, PolicyResult, SafetyHit, SafetyResult
+from agent.models import MatchResult, PolicyResult, SafetyResult
 from agent.odoo_tools import OdooTools
 from agent.providers import (
     MAX_LLM_CALLS,
@@ -96,17 +97,6 @@ _AFTER_DECISION: dict[Decision, Node] = {
     "ESCALATED_FRAUD": "PLACE_HOLD",
     "REJECTED_DUPLICATE": "AUDIT_FINALIZE",
     "PENDING_APPROVAL": "HITL_PAUSE",
-}
-
-_HIT_TEXTS: dict[SafetyHit, str] = {
-    "BANK_CHANGE_NOTE": "the invoice announces new payment details",
-    "BANK_MISMATCH": "the bank account on the invoice is not a verified account of the vendor",
-    "VENDOR_MISMATCH": "the order belongs to another vendor",
-    "DUPLICATE_INVOICE": "Odoo already has a bill for this invoice",
-    "VENDOR_NOT_FOUND": "the vendor is not in Odoo",
-    "VENDOR_INACTIVE": "the vendor is archived in Odoo",
-    "MISSING_PO": "there is no such order in Odoo",
-    "CURRENCY_MISMATCH": "the invoice and the order have different currencies",
 }
 
 
@@ -343,6 +333,7 @@ class Workflow:
             update["bill_lines"], payload_hash = _prepare_bill(state)
 
         def write() -> None:
+            brief = _write_brief(state, reason, provider)
             with psycopg.connect(self.agent_db_url) as conn:
                 open_request(
                     conn,
@@ -353,7 +344,7 @@ class Workflow:
                     invoice_ref=state["invoice"].invoice_number,
                     po_number=order.po_number if order else None,
                     required_role=_found(state["required_role"]),
-                    brief=_facts(state),
+                    brief=brief,
                 )
 
         await asyncio.to_thread(write)
@@ -642,15 +633,28 @@ def _record_approval(conn: psycopg.Connection, state: State, rule_ids: list[str]
     return lines
 
 
-def _facts(state: State) -> dict[str, object]:
-    """What the approver needs to know, straight from the state."""
+def _write_brief(state: State, reason: HitlReason, provider: ModelProvider) -> dict[str, object]:
+    """The Approval Brief and the data behind it."""
     keys = ("invoice", "order", "receipts", "safety", "mappings", "match", "policy")
-    facts: dict[str, object] = {key: state.get(key) for key in keys}
-    evidence, match = state.get("evidence"), state.get("match")
-    facts["citations"] = [cite(clause) for clause in evidence.clauses] if evidence else []
-    related = match.split.related_bill_ids if match else []
-    facts["related_bills"] = [bill for bill in state["vendor_bills"] if bill.bill_id in related]
-    return cast(dict[str, object], to_jsonable_python(facts))
+    brief: dict[str, object] = {key: state.get(key) for key in keys}
+    brief |= {"question": QUESTIONS[reason], "summary": None, "citations": []}
+    if reason in WRITE_REASONS:
+        match, evidence = state["match"], _found(state["evidence"])
+        related = [
+            bill for bill in state["vendor_bills"] if bill.bill_id in match.split.related_bill_ids
+        ]
+        points = policy_points(_found(state["order"]), match, _found(state["policy"]), related)
+        citations = [cite(clause) for clause in evidence.clauses]
+        brief |= {"citations": citations, "related_bills": related}
+        brief["summary"] = summarize(provider, points, citations)
+    else:
+        points = open_request_points(
+            state["invoice"],
+            state["safety"].hits,
+            state["mappings"] if reason == "LINE_MAPPING_CONFIRM" else [],
+        )
+    brief["points"] = points
+    return cast(dict[str, object], to_jsonable_python(brief))
 
 
 def _signed(answer: Answer) -> str:
@@ -694,7 +698,7 @@ def _describe_hold(state: State) -> tuple[RiskCode, str, str]:
     risk_code: RiskCode = (
         "BANK_CHANGE_RISK" if safety.decision == "ESCALATED_FRAUD" else "PRICE_DISPUTE"
     )
-    reasons = "; ".join(_HIT_TEXTS[hit] for hit in safety.hits)
+    reasons = "; ".join(HIT_TEXTS[hit] for hit in safety.hits)
     return risk_code, reasons[0].upper() + reasons[1:], "; ".join(evidence)
 
 

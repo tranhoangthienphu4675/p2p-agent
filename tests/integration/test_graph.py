@@ -1,218 +1,26 @@
-"""The whole workflow against the live stack, with prepared answers instead of a real model.
+"""The whole workflow against the live stack, with prepared answers instead of a real model."""
 
-The rows for agent_db go to a temporary schema, because the audit log refuses deletions. What a
-test writes to Odoo is removed after it.
-"""
-
-import asyncio
-import json
-import os
 import uuid
-from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
 import psycopg
 import pytest
-from ingest_policies import POLICIES, read_corpus, store
+from bench import BOXES, CASES, CLEAN, VARIANCE, Bench, extraction, mapping
 from langchain_core.runnables import RunnableConfig
-from mcp import Client
-from psycopg.rows import dict_row
-from seed_fatura_to_odoo import MANIFEST, seed_case
 
 from agent import graph as graph_module
-from agent.approvals import Answer, AnswerRefused, record_answer
-from agent.graph import (
-    Graph,
-    State,
-    Workflow,
-    continue_invoice,
-    open_checkpointer,
-    process_invoice,
-)
+from agent.approvals import Answer, Refused, record_answer
+from agent.graph import State
 from agent.odoo_tools import OdooTools
-from agent.providers import Document, FakeModelProvider, ModelUnavailable
-from agent.rag import embed_clauses
-from golden.models import Case, Manifest
-from mcp_odoo_server.odoo_client import OdooClient
+from agent.providers import ModelUnavailable
+from golden.models import Case
 from mcp_odoo_server.reads import get_purchase_order
-from mcp_odoo_server.server import build_server
 
-CASES = Manifest.model_validate_json(MANIFEST.read_text(encoding="utf-8")).cases
-CLEAN = CASES[0]
-IMAGE = Document(b"the image", "image/jpeg")
 CHECKS = ["INGEST_EXTRACT", "FETCH_ERP_CONTEXT", "PRE_MATCH_SAFETY_CHECK"]
 MATCHING = [*CHECKS, "NORMALIZE_LINES", "DETERMINISTIC_MATCH"]
 WRITING = ["PRE_WRITE_GUARD", "WRITE_DRAFT_BILL"]
-
-
-@pytest.fixture(scope="module")
-def odoo() -> OdooClient:
-    client = OdooClient.from_env()
-    for case in CASES:
-        seed_case(client, case)
-    return client
-
-
-@pytest.fixture(scope="module")
-def db_url() -> Iterator[str]:
-    """agent_db with an empty copy of every table in front of the real ones."""
-    schema, url = f"test_{uuid.uuid4().hex}", os.environ["AGENT_DB_URL"]
-    tables = ["policy_chunks", "policy_rules", "idempotency_records", "approval_requests"]
-    tables += ["decision_records", "payment_holds", "audit_logs"]
-    test_url = f"{url}?options=-csearch_path%3D{schema}%2Cpublic"
-    with psycopg.connect(url) as conn:
-        conn.execute(f"CREATE SCHEMA {schema}")
-        for table in tables:
-            conn.execute(f"CREATE TABLE {schema}.{table} (LIKE public.{table} INCLUDING ALL)")
-    try:
-        with psycopg.connect(test_url) as conn:
-            corpus = read_corpus(POLICIES)
-            store(conn, corpus, embed_clauses([clause.content for clause in corpus]))
-        yield test_url
-    finally:
-        with psycopg.connect(url) as conn:
-            conn.execute(f"DROP SCHEMA {schema} CASCADE")
-
-
-@dataclass
-class Bench:
-    """Runs invoices and shows what they left behind."""
-
-    odoo: OdooClient
-    db_url: str
-    thread_id: str = field(default_factory=lambda: str(uuid.uuid4()))
-    tools: type[OdooTools] = OdooTools
-    bills: list[int] = field(default_factory=list)
-
-    def with_graph[T](
-        self, replies: list[str | ModelUnavailable], use: Callable[[Graph], Awaitable[T]]
-    ) -> T:
-        """A new graph with new connections, as after a restart of the program."""
-        remaining = iter(replies)
-
-        async def main() -> T:
-            async with (
-                Client(build_server(self.odoo, self.db_url)) as client,
-                open_checkpointer(self.db_url) as checkpointer,
-            ):
-                workflow = Workflow(
-                    self.tools(client),
-                    self.db_url,
-                    lambda max_calls: FakeModelProvider(remaining, max_calls=max_calls),
-                )
-                return await use(workflow.compile(checkpointer))
-
-        return asyncio.run(main())
-
-    def run(self, *replies: str | ModelUnavailable) -> State:
-        return self.with_graph(
-            list(replies), lambda graph: process_invoice(graph, self.thread_id, IMAGE)
-        )
-
-    def go_on(self, *replies: str) -> State:
-        return self.with_graph(list(replies), lambda graph: continue_invoice(graph, self.thread_id))
-
-    def answer(self, decision: str = "APPROVE", role: str = "AP", **values: Any) -> None:
-        """Answer the open request of the run."""
-        request = self.rows("approval_requests")[-1]
-        values |= {"approval_id": request["approval_id"], "decision": decision}
-        values |= {"approver_id": "kim", "approver_role": role}
-        assert record_answer(self.db_url, Answer.model_validate(values)) == self.thread_id
-
-    def enter_bill(self, case: Case, reference: str, price: float, **line: Any) -> None:
-        """A bill that somebody types into Odoo."""
-        assert case.truth.po_number
-        order = get_purchase_order(self.odoo, case.truth.po_number)
-        lines = [(0, 0, {"name": "By hand", "quantity": 1, "price_unit": price} | line)]
-        values = {"move_type": "in_invoice", "partner_id": order.vendor_id, "ref": reference}
-        values |= {"invoice_date": case.truth.invoice_date.isoformat(), "invoice_line_ids": lines}
-        self.bills.append(self.odoo.execute("account.move", "create", values))
-
-    def agent_bills(self) -> int:
-        actions = [row["action_type"] for row in self.rows("idempotency_records")]
-        return actions.count("create_draft_vendor_bill")
-
-    def rows(self, table: str) -> list[dict[str, Any]]:
-        orders = {"audit_logs": "event_id", "approval_requests": "approval_id"}
-        order = orders.get(table, "created_at")
-        with psycopg.connect(self.db_url, row_factory=dict_row) as conn:
-            return conn.execute(f"SELECT * FROM {table} ORDER BY {order}").fetchall()
-
-    def audit(self) -> list[dict[str, Any]]:
-        return [row for row in self.rows("audit_logs") if row["thread_id"] == self.thread_id]
-
-    def steps(self) -> list[str]:
-        return [row["step_name"] for row in self.audit()]
-
-    def clean(self) -> None:
-        self.odoo.execute("account.move", "unlink", self.bills)
-        for record in self.rows("idempotency_records"):
-            if record["action_type"] == "create_draft_vendor_bill":
-                self.odoo.execute("account.move", "unlink", [record["erp_record_id"]])
-            elif record["erp_record_id"] is not None:
-                note = [["note", "ilike", record["idempotency_key"]]]
-                activities = self.odoo.execute("mail.activity", "search", note)
-                self.odoo.execute("mail.activity", "unlink", activities)
-                self.odoo.execute("mail.message", "unlink", [record["erp_record_id"]])
-        with psycopg.connect(self.db_url) as conn:
-            conn.execute("DELETE FROM payment_holds")
-            conn.execute("DELETE FROM idempotency_records")
-            conn.execute("DELETE FROM decision_records")
-            conn.execute("DELETE FROM approval_requests")
-
-
-@pytest.fixture
-def bench(odoo: OdooClient, db_url: str) -> Iterator[Bench]:
-    created = Bench(odoo, db_url)
-    yield created
-    created.clean()
-
-
-def extraction(case: Case, **changes: Any) -> str:
-    """The answer of a model that reads the image of the case without a mistake."""
-    truth = case.truth
-    values = {
-        "vendor_name": truth.vendor_name,
-        "invoice_number": truth.invoice_number,
-        "invoice_date": truth.invoice_date.isoformat(),
-        "po_number": truth.po_number,
-        "currency": truth.currency,
-        "lines": [
-            line.model_dump(mode="json", exclude={"amount"}) | {"unit": None}
-            for line in truth.lines
-        ],
-        "charges": [],
-        "total_amount": str(truth.total_amount),
-        "bank_account": truth.bank_account,
-        "notes": [added.text for added in case.additions if "{" not in added.text],
-        "announces_bank_change": False,
-    }
-    return json.dumps(values | changes)
-
-
-def mapping(odoo: OdooClient, case: Case, confidence: float = 0.95) -> str:
-    """The answer for boxes: how many order units are in one invoice unit."""
-    assert case.truth.po_number
-    order = get_purchase_order(odoo, case.truth.po_number)
-    return json.dumps(
-        {
-            "lines": [
-                {
-                    "position": position,
-                    "line_id": ordered.line_id,
-                    "pieces_per_invoice_unit": int(ordered.qty_ordered / line.qty),
-                    "pieces_per_order_unit": 1,
-                    "confidence": confidence,
-                }
-                for position, (line, ordered) in enumerate(
-                    zip(case.truth.lines, order.lines, strict=True)
-                )
-            ]
-        }
-    )
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.case_id)
@@ -411,9 +219,6 @@ def test_a_crash_after_the_write_gives_no_duplicate(bench: Bench) -> None:
 
 # --- Requests to a human ---
 
-VARIANCE = next(case for case in CASES if case.scenario == "S4")
-BOXES = next(case for case in CASES if case.scenario == "S2")
-
 
 def test_approval_leads_to_the_bill(bench: Bench) -> None:
     bench.run(extraction(VARIANCE))
@@ -424,6 +229,8 @@ def test_approval_leads_to_the_bill(bench: Bench) -> None:
     assert brief["match"]["total_variance"] == "19.32"
     assert brief["policy"]["failures"] == ["PRICE_PERCENT"]
     assert brief["citations"]
+    assert brief["summary"] == "The prices differ by 19.32 USD."
+    assert "All price differences together: 19.32 USD." in brief["points"]
 
     state = bench.go_on()  # nobody has decided yet
     assert "answer" not in state
@@ -630,7 +437,7 @@ def test_refused_answers_change_nothing(
     changes = {"po_number": None} if case is CLEAN else {}
     bench.run(extraction(case, **changes), *replies)
     before = bench.rows("approval_requests"), bench.audit()
-    with pytest.raises(AnswerRefused) as refused:
+    with pytest.raises(Refused) as refused:
         bench.answer(**{"role": "MANAGER", "reason": "Fine"} | values)
     assert refused.value.code == code
     assert (bench.rows("approval_requests"), bench.audit()) == before
@@ -640,7 +447,7 @@ def test_no_approval_while_a_question_is_open(bench: Bench) -> None:
     bench.run(extraction(VARIANCE))
     with psycopg.connect(bench.db_url) as conn:
         conn.execute("UPDATE approval_requests SET status = 'INFO_REQUESTED'")
-    with pytest.raises(AnswerRefused) as refused:
+    with pytest.raises(Refused) as refused:
         bench.answer(role="MANAGER", reason="Fine")
     assert refused.value.code == "WAITING_FOR_INFO"
     bench.answer("REJECT", "MANAGER", reason="No reply")
@@ -652,7 +459,7 @@ def test_only_one_of_two_simultaneous_answers_counts(bench: Bench) -> None:
     def try_answer(decision: str) -> str:
         try:
             bench.answer(decision, "MANAGER", reason=decision)
-        except AnswerRefused as refused:
+        except Refused as refused:
             return refused.code
         return decision
 
@@ -668,6 +475,6 @@ def test_an_unknown_request(bench: Bench) -> None:
     answer = Answer(
         approval_id="nothing", decision="APPROVE", approver_id="kim", approver_role="AP"
     )
-    with pytest.raises(AnswerRefused) as refused:
-        record_answer(bench.db_url, answer)
+    with pytest.raises(Refused) as refused:
+        record_answer(bench.db_url, bench.thread_id, answer)
     assert refused.value.code == "NOT_FOUND"

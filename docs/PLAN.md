@@ -141,15 +141,15 @@
 - [x] Build the workflow for the automatic paths in `src/agent/graph.py` (bill, hold, duplicate), with the state in `agent_db` and `AUTO_APPROVED` in `decision_records`. An invoice in another currency than its order is a dispute (**F18**).
 - [x] Complete the LangGraph workflow (`HITL_PAUSE`, `RESUME_AFTER_HITL`) backed by `langgraph-checkpoint-postgres` in `agent_db`:
   - `INGEST_EXTRACT` -> `FETCH_ERP_CONTEXT` -> `PRE_MATCH_SAFETY_CHECK` -> `NORMALIZE_LINES` -> `DETERMINISTIC_MATCH` -> `POLICY_RAG` -> `HITL_PAUSE` -> `RESUME_AFTER_HITL` -> `PRE_WRITE_GUARD` -> `WRITE_DRAFT_BILL` -> `AUDIT_FINALIZE`.
-- [ ] Add `synthesize_brief` and `verify_grounding` to `ModelProvider` for the Approval Brief.
+- [x] Write the Approval Brief (`src/agent/brief.py`): points and clauses by code, a summary by `synthesize_brief`, checked by `verify_grounding` in code.
 - [x] Store the approver's answer with role and reason checks (`src/agent/approvals.py`), and continue the paused run from it.
 - [x] Implement typed `hitl_reason` resume routing (Section 3.1) and flag resets (`safety_checks_passed`, `match_completed`).
 - [x] Implement 4-point **Pre-Write Guard** (Section 3.2): both flags true, authz check, re-read Odoo bank/duplicate check (**F5**), re-run split check (**F16**).
 - [x] Compare quantities again inside `create_draft_vendor_bill`, one bill per order at a time (**F17**), and let `DIRECTOR` decide when no approval matrix applies.
 - [x] Enforce checkpointed runtime caps `max_graph_steps=20` and `max_llm_calls=8`, routing cap hits cleanly to `AUDIT_FINALIZE`.
 - [x] Enforce `max_hitl_rounds=3` in the same way.
-- [ ] Build FastAPI endpoints & CLI helper (`src/api/`):
-  - `POST /invoices` (submit invoice file/ID)
+- [x] Build FastAPI endpoints & CLI helper (`src/api/`, `docs/03-contracts-mcp.md` Section 6):
+  - `POST /invoices` (submit invoice file), `GET /invoices/{thread_id}` (result), `POST /invoices/{thread_id}/continue` (after a crash)
   - `GET /approvals` & `GET /approvals/{thread_id}` (inspect brief & status)
   - `POST /approvals/{thread_id}` (`APPROVE` | `REJECT` | `REQUEST_INFO` with role validation & reason enforcement)
   - `POST /approvals/{thread_id}/info` (AP answers `REQUEST_INFO` without waking LLM or graph -> test **F15**)

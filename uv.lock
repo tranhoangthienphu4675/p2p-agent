@@ -893,6 +893,7 @@ dependencies = [
     { name = "pgvector" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pydantic" },
+    { name = "python-multipart" },
     { name = "pyyaml" },
     { name = "uvicorn" },
 ]
@@ -918,6 +919,7 @@ requires-dist = [
     { name = "pgvector" },
     { name = "psycopg", extras = ["binary"] },
     { name = "pydantic" },
+    { name = "python-multipart", specifier = ">=0.0.37" },
     { name = "pyyaml" },
     { name = "uvicorn" },
 ]
