@@ -1,6 +1,7 @@
 # System RFC: Architecture, Advanced RAG & Stateful Orchestration
 
-- **Version:** 1.7 (Frozen)
+- **Version:** 1.8 (Frozen)
+- **Changes in 1.8:** `DIRECTOR` decides when no approval matrix applies (Section 3.1); quantities are compared again before the write (Section 3.2).
 - **Changes in 1.7:** what counts as a model call, call records and the development cache (Section 4).
 - **Changes in 1.6:** one search per required rule with a question written in code; a missing governing clause is the only reason for a second search (no score threshold); citations quote the whole clause (Section 2).
 - **Changes in 1.5:** one chunk per clause, embedding model and reranker chosen, exact vector search (Section 2).
@@ -96,7 +97,7 @@ Execution flows strictly as deterministic edges with bounded LLM nodes:
 | `VENDOR_NOT_FOUND` | Create or link the vendor in Odoo, then confirm | `FETCH_ERP_CONTEXT` | No |
 | `VENDOR_INACTIVE` | Reactivate the vendor in Odoo, then confirm | `FETCH_ERP_CONTEXT` | No |
 | `VARIANCE_APPROVAL` | Approve with the role required by policy | `WRITE_DRAFT_BILL` | **Yes** |
-| `INSUFFICIENT_POLICY_EVIDENCE` | Approve with the highest approval role | `WRITE_DRAFT_BILL` | **Yes** |
+| `INSUFFICIENT_POLICY_EVIDENCE` | Approve with the highest role of the approval matrix, or `DIRECTOR` if no matrix applies (e.g., the invoice date is outside all policies) | `WRITE_DRAFT_BILL` | **Yes** |
 
 - `REJECT` -> `HOLD_DISPUTE`, except `MISSING_PO`, `VENDOR_NOT_FOUND`, and `VENDOR_INACTIVE`, which go to `AUDIT_FINALIZE` with no Odoo write.
 - Resuming at `FETCH_ERP_CONTEXT` clears both `safety_checks_passed` and `match_completed`; resuming at `DETERMINISTIC_MATCH` clears `match_completed`.
@@ -105,10 +106,10 @@ Execution flows strictly as deterministic edges with bounded LLM nodes:
 `WRITE_DRAFT_BILL` proceeds only if **all** conditions hold:
 1. `safety_checks_passed == True` and `match_completed == True`.
 2. The recorded verdict is `AUTO_APPROVED`, or an approved request exists whose `hitl_reason` authorizes a write. A completed match alone is never sufficient.
-3. Vendor and existing bills are re-read from Odoo and the bank and duplicate checks pass again. New hits route to `HOLD_FRAUD` or `END_DUPLICATE`.
+3. Vendor, order, receipts and existing bills are re-read from Odoo, and the bank, duplicate and quantity checks pass again. New hits route to `HOLD_FRAUD`, `END_DUPLICATE` or `HOLD_DISPUTE`.
 4. Split detection is re-run on the same data. If it raises a flag that the approver did not see, return to `HITL_PAUSE` (`VARIANCE_APPROVAL`) with an updated brief.
 
-The MCP server independently enforces condition 2 (`docs/03-contracts-mcp.md`, Section 2).
+The MCP server independently enforces condition 2 and the quantity check of condition 3 (`docs/03-contracts-mcp.md`, Section 2). Only the server can compare quantities safely, because it handles the bills of one order one after the other.
 
 ### 3.3 Requesting More Information
 `REQUEST_INFO` is handled by the API layer while the graph stays paused:

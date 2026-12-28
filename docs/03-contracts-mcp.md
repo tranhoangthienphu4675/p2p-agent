@@ -1,6 +1,7 @@
 # Interface Contracts, Odoo Mapping & MCP Tool Specification
 
-- **Version:** 1.9 (Frozen)
+- **Version:** 1.10 (Frozen)
+- **Changes in 1.10:** `create_draft_vendor_bill` refuses to bill more than was received (Section 2.1).
 - **Changes in 1.9:** format of an extracted invoice (Section 5) and of its line mapping (Section 5.1).
 - **Changes in 1.8:** format of the policy documents (Section 4.1); `policy_chunks` holds one row per clause with a 384-dimension vector and no vector index.
 - **Changes in 1.7:** `qty_invoiced` on purchase order lines (Section 2.1); approval tiers must start at zero and have no gaps (Section 4).
@@ -52,7 +53,7 @@ Otherwise it returns `POLICY_GATE_DENIED`. `payload_hash` is the SHA-256 of cano
 - **`list_goods_receipts`** returns only incoming receipts in state `done`.
 - **`list_existing_bills`** returns bills in every state, including `cancel`; the caller filters.
 - **`BillLine`**: `{line_id: int | null, description: str, qty: str, unit_price: str}`. `line_id` is the order line from `get_purchase_order`, and `qty` and `unit_price` use its unit of measure. It is null only for an approved surcharge. `qty` is above zero, `unit_price` is not negative, and both have at most two decimals, because Odoo would silently round more.
-- **`create_draft_vendor_bill`** returns `{bill_id, state, amount_total, replayed}`. After the authorization check it also refuses, with `POLICY_GATE_DENIED`, an order that is not confirmed, a vendor other than the order's vendor, and a line of another order. Bills carry no tax in v1.0. The decision summary, citations and idempotency key are stored in `narration`.
+- **`create_draft_vendor_bill`** returns `{bill_id, state, amount_total, replayed}`. After the authorization check it also refuses, with `POLICY_GATE_DENIED`, an order that is not confirmed, a vendor other than the order's vendor, a line of another order, and a quantity that together with earlier bills is above what was received. No approval overrides the quantity check. Calls for the same order run one after the other, so two invoices for the same goods cannot both pass. Bills carry no tax in v1.0. The decision summary, citations and idempotency key are stored in `narration`.
 - **`place_payment_hold`** returns `{erp_record_id, replayed}`, where `erp_record_id` is the chatter message.
 
 ## 3. Idempotency & Error Contract

@@ -590,7 +590,18 @@ def test_exact_match_still_needs_the_split_rules(rules: list[AnyRule]) -> None:
 def test_order_without_department_tag_goes_to_a_human() -> None:
     result = evaluate(match(["100.00"], ["100.00"], department=None))
     assert result.hitl_reason == "INSUFFICIENT_POLICY_EVIDENCE"
-    assert result.required_role is None
+    assert result.required_role == "DIRECTOR"
+
+
+def test_an_invoice_outside_all_policies_goes_to_the_director() -> None:
+    expired = [item.model_copy(update={"effective_to": date(2025, 12, 31)}) for item in RULES]
+    matched = match(["100.00"], ["100.00"], rules=expired)
+    result = evaluate(matched, expired)
+    assert (result.decision, result.hitl_reason, result.required_role) == (
+        "PENDING_APPROVAL",
+        "INSUFFICIENT_POLICY_EVIDENCE",
+        "DIRECTOR",
+    )
 
 
 # --- Split invoices ---

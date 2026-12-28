@@ -5,7 +5,7 @@ Pure functions without LLM or I/O (docs/02-system-rfc.md, Sections 2.1, 2.2 and 
 
 import unicodedata
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import date
 from decimal import (
     ROUND_HALF_UP,
@@ -48,6 +48,8 @@ from mcp_odoo_server.schemas import (
 )
 from shared.hashing import normalize_invoice_ref
 from shared.types import Decision, HitlReason
+
+HIGHEST_ROLE = "DIRECTOR"  # decides when no approval matrix applies
 
 # Clause numbers repeat between documents, so a clause is identified by (doc_id, clause_id).
 ClauseRef = tuple[str, str]
@@ -126,8 +128,10 @@ def match_invoice(
         raise ValueError(f"lines {sorted(unknown)} are not on order {order.po_number}")
 
     with localcontext(_EXACT):
+        billed: defaultdict[int, Decimal] = defaultdict(Decimal)
         prices = []
         for line in lines:
+            billed[line.line_id] += line.qty * line.po_units
             ordered_price = order_lines[line.line_id].unit_price * line.po_units
             prices.append(
                 LinePrice(
@@ -144,7 +148,7 @@ def match_invoice(
         line_total += _sum(fees.values())
         invoice_total = max(invoice.total_amount, line_total)
         return MatchResult(
-            overbilled=_find_overbilled(lines, order, receipts),
+            overbilled=find_overbilled(billed, order, receipts),
             prices=prices,
             total_variance=_sum(price.variance for price in prices),
             surcharges=dict(fees),
@@ -215,7 +219,7 @@ def evaluate_policy(
         return PolicyResult(
             decision="PENDING_APPROVAL",
             hitl_reason="INSUFFICIENT_POLICY_EVIDENCE",
-            required_role=matrix.params.tiers[-1].required_role if matrix else None,
+            required_role=matrix.params.tiers[-1].required_role if matrix else HIGHEST_ROLE,
             rule_ids=[rule.rule_id for rule in found],
             failures=[],
             missing_evidence=sorted(missing),
@@ -315,18 +319,20 @@ def _find_duplicates(invoice_ref: str, vendor_bills: Sequence[ExistingBill]) -> 
     ]
 
 
-def _find_overbilled(
-    lines: Sequence[InvoiceLine], order: PurchaseOrder, receipts: GoodsReceipts
+def find_overbilled(
+    quantities: Mapping[int, Decimal], order: PurchaseOrder, receipts: GoodsReceipts
 ) -> list[OverbilledItem]:
-    """Compare per product, since receipts name the product and not the order line.
+    """Quantities per order line, in order units, against the receipts and the earlier bills.
+
+    Compares per product, since receipts name the product and not the order line.
 
     Receipts in another unit than the order or without a SKU cannot be compared and do not count.
     """
     order_lines = {line.line_id: line for line in order.lines}
     billed: defaultdict[tuple[str | None, str], Decimal] = defaultdict(Decimal)
-    for line in lines:
-        order_line = order_lines[line.line_id]
-        billed[order_line.sku, order_line.uom] += line.qty * line.po_units
+    for line_id, quantity in quantities.items():
+        order_line = order_lines[line_id]
+        billed[order_line.sku, order_line.uom] += quantity
     invoiced: defaultdict[tuple[str | None, str], Decimal] = defaultdict(Decimal)
     for order_line in order.lines:
         # A credit note without a bill must not allow more than was received.

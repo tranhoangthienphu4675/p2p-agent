@@ -210,7 +210,7 @@ PolicyFailure = Literal[
 class PolicyResult(ContractModel):
     decision: Decision
     hitl_reason: HitlReason | None
-    required_role: str | None  # null if approved, or if no approval matrix applies
+    required_role: str | None  # null if approved
     rule_ids: list[str]
     failures: list[PolicyFailure]
     missing_evidence: list[RuleType]
