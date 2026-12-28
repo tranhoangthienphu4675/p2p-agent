@@ -126,7 +126,7 @@
 - [x] Write RAG unit & retrieval tests (zero expired leakage, table integrity, dept override, Recall@5 of 20 free questions).
 
 ### PR 7: `ModelProvider` Abstraction & Module 1 — Extractor & Normalizer
-- [ ] Implement `src/agent/providers.py` defining `ModelProvider` interface (`extract_structured`, `normalize_items`, `rewrite_query`, `synthesize_brief`, `verify_grounding`) with token & latency accounting:
+- [ ] Implement `src/agent/providers.py` defining `ModelProvider` interface (`extract_structured`, `normalize_items`, `rewrite_query`) with token & latency accounting:
   - `FakeModelProvider` (deterministic responses for `pytest`, 0 cost)
   - `GeminiFreeProvider` (Google AI Studio free tier with rate-limit backoff)
   - Optional secondary provider (`OpenRouterProvider` / `GroqProvider`) for G3 ablation
@@ -140,6 +140,7 @@
 ### PR 8: Module 5 — LangGraph State Machine, HITL & FastAPI/CLI (`src/agent/graph.py`, `src/api/`)
 - [ ] Build the 10-node LangGraph workflow backed by `langgraph-checkpoint-postgres` in `agent_db`:
   - `INGEST_EXTRACT` -> `FETCH_ERP_CONTEXT` -> `PRE_MATCH_SAFETY_CHECK` -> `NORMALIZE_LINES` -> `DETERMINISTIC_MATCH` -> `POLICY_RAG` -> `HITL_PAUSE` -> `RESUME_AFTER_HITL` -> `WRITE_DRAFT_BILL` -> `AUDIT_FINALIZE`.
+- [ ] Add `synthesize_brief` and `verify_grounding` to `ModelProvider` for the Approval Brief.
 - [ ] Implement typed `hitl_reason` resume routing (Section 3.1), flag resets (`safety_checks_passed`, `match_completed`), and `decision_records` persistence.
 - [ ] Implement 4-point **Pre-Write Guard** (Section 3.2): both flags true, authz check, re-read Odoo bank/duplicate check (**F5**), re-run split check (**F16**).
 - [ ] Enforce checkpointed runtime caps (`max_graph_steps=20`, `max_hitl_rounds=3`, `max_llm_calls=8`) routing cap hits cleanly to `AUDIT_FINALIZE`.

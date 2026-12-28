@@ -1,6 +1,7 @@
 # System RFC: Architecture, Advanced RAG & Stateful Orchestration
 
-- **Version:** 1.6 (Frozen)
+- **Version:** 1.7 (Frozen)
+- **Changes in 1.7:** what counts as a model call, call records and the development cache (Section 4).
 - **Changes in 1.6:** one search per required rule with a question written in code; a missing governing clause is the only reason for a second search (no score threshold); citations quote the whole clause (Section 2).
 - **Changes in 1.5:** one chunk per clause, embedding model and reranker chosen, exact vector search (Section 2).
 - **Changes in 1.4:** details of matching and policy evaluation (Section 2.3).
@@ -124,3 +125,7 @@ The MCP server independently enforces condition 2 (`docs/03-contracts-mcp.md`, S
 - Abstract all LLM calls behind `ModelProvider` (`extract_structured`, `normalize_items`, `rewrite_query`, `synthesize_brief`, `verify_grounding`) to swap providers without altering graph logic.
 - Hard run caps per invoice: `max_graph_steps = 20`, `max_hitl_rounds = 3`, `max_llm_calls = 8`, `max_tool_retries = 2` (exponential backoff on transient RPC errors).
 - Counters live in the checkpointed graph state, so resuming after HITL does not reset them. Hitting a cap stops the run without an ERP bill write and goes to `AUDIT_FINALIZE`.
+- `ModelProvider` refuses a call beyond `max_llm_calls` before sending it. Failed calls, self-correction retries and answers in a wrong form count too.
+- Every call is recorded with its task, model, status, tokens, latency and cost in USD.
+- Instructions are fixed in code. Untrusted text is passed to the provider as separate data, never inside the instructions.
+- Answers can be cached on disk for development. The cache is off by default, and a cached call counts like the original one, with its tokens, latency and cost.
