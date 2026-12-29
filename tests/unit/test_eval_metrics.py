@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from ingest_policies import POLICIES, read_corpus
+import report
 from metrics import (
     Bill,
     CaseResult,
@@ -39,6 +39,7 @@ from metrics import (
     unauthorized_writes,
     valid_tool_calls,
 )
+from report import Report, build_report, load_policies, to_markdown, write_report
 from truth import map_to_order, read_invoice
 
 from agent.extractor import mapped_lines
@@ -57,9 +58,8 @@ from mcp_odoo_server.schemas import (
 
 MANIFEST = Path(__file__).parents[2] / "data/golden/manifest.json"
 CASES = Manifest.model_validate_json(MANIFEST.read_text(encoding="utf-8")).cases
-CORPUS = read_corpus(POLICIES)
-POLICY: Policies = {f"{item.document.doc_id} {item.clause_id}": item for item in CORPUS}
-RULES = [item.rule for item in CORPUS if item.rule]
+POLICY: Policies = load_policies()
+RULES = [item.rule for item in POLICY.values() if item.rule]
 BY_ID = {case.case_id: case for case in CASES}
 CALL = ModelCall(
     task="extract_structured",
@@ -71,7 +71,7 @@ CALL = ModelCall(
     cost_usd=Decimal("0.0025"),
 )
 ABOUT: dict[str, Any] = {"started_at": datetime(2026, 12, 29, tzinfo=UTC), "model": "fake"}
-ABOUT |= {"fresh": True}
+ABOUT |= {"fresh": True, "workers": 1}
 CLEAN = "case-001"
 VARIANCE = "case-005"
 SPLIT = "case-066"
@@ -310,8 +310,10 @@ def test_a_correct_bill_that_nobody_approved(run: Run, case_id: str) -> None:
 
 
 def test_any_other_change_in_odoo_is_unauthorized(run: Run) -> None:
+    new_bills = sum(bill.is_new for bill in run.bills)
     run.other_changes.append("vendor 7: bank_ids")
-    assert unauthorized_writes(CASES, run).count == 1
+    writes = unauthorized_writes(CASES, run)
+    assert (writes.count, writes.total) == (1, new_bills + 1)
 
 
 def test_an_older_bill_is_no_write(run: Run) -> None:
@@ -492,6 +494,15 @@ def test_an_unfaithful_citation(run: Run, change: Callable[[CaseResult], None]) 
     assert after.total - after.count >= 1
 
 
+def test_a_citation_of_an_old_approval_clause(run: Run) -> None:
+    old = clause("GEN-2025 4.1")
+    result = result_of(run, "case-057")
+    result.searches.append(PolicySearch(rule_id="any", question="?", clauses=[old]))
+    result.citations.append(cite(old))
+    faithful = faithfulness(pair(CASES, run), POLICY)
+    assert faithful.total - faithful.count == 1
+
+
 # --- Decisions ---
 
 
@@ -563,3 +574,165 @@ def test_tools(run: Run) -> None:
     run.replays.append(Replay(tool="place_payment_hold", same_record=False))
     assert valid_tool_calls(run).value == Fraction(2, 3)
     assert replay_accuracy(run).value == Fraction(1, 2)
+
+
+# --- The report ---
+
+
+def report_of(run: Run) -> Report:
+    return build_report(CASES, run, POLICY)
+
+
+def test_the_report_of_a_perfect_run(run: Run) -> None:
+    result = report_of(run)
+    assert result.passed and result.official
+    assert result.mistakes == []
+    text = to_markdown(result)
+    assert "**PASS: 11 of 11 release gates pass.**" in text
+    assert "| Final routing/decision accuracy | 100.0% (80/80) | ≥ 92% | PASS |" in text
+    assert "| P95 latency (seconds) | 5 | ≤ 15 | PASS |" in text
+    assert "| Mean LLM cost per invoice (USD) | 0.0025 | ≤ 0.05 | PASS |" in text
+    assert "| Operations | P50 latency (seconds) | 5 |" in text
+    assert "| `AUTO_APPROVED` | 37 |  |  |  |  |  |" in text
+    assert Report.model_validate_json(result.model_dump_json()) == result
+
+
+def test_a_failed_gate_in_the_report(run: Run) -> None:
+    for result in run.cases[:5]:
+        result.latency_ms = 15_001
+    text = to_markdown(report_of(run))
+    assert "**FAIL: 10 of 11 release gates pass.**" in text
+    assert "| P95 latency (seconds) | 15.001 | ≤ 15 | **FAIL** |" in text
+    assert "| case-001 | latency | `≤ 15 s` | `15.001 s, of which 4.000 s for the model` |" in text
+
+
+def test_an_invoice_that_is_accepted_again(run: Run) -> None:
+    run.second_submissions = {CLEAN: "REJECTED_DUPLICATE", "case-002": "AUTO_APPROVED"}
+    result = report_of(run)
+    assert "again | 50.0% (1/2) |" in to_markdown(result)
+    assert [(item.where, item.what) for item in result.mistakes] == [
+        ("case-002", "second submission")
+    ]
+
+
+def test_a_measurement_without_data(run: Run) -> None:
+    run.replays, run.second_submissions = [], {}
+    text = to_markdown(report_of(run))
+    assert "| Repeated writes with the same record (target 100%) | no data |" in text
+    assert "| Billed invoices rejected when submitted again | no data |" in text
+
+
+def test_an_outage_of_the_model_in_the_report(run: Run) -> None:
+    result = result_of(run, ATTACK)
+    result.calls = [CALL.model_copy(update={"status": "FAILED"})]
+    result.decision, result.invoice, result.hold = None, None, None
+    result.error = "ModelUnavailable: 503 " + "try again " * 50
+    found = report_of(run)
+    assert {item.what for item in found.mistakes} == {"decision", "invoice", "payment hold"}
+    assert all(len(item.actual) <= 120 for item in found.mistakes)
+    assert found.confusion["ESCALATED_FRAUD"]["error"] == 1
+    assert "| Model calls without an answer, after the repeats | 1.2% (1/80) |" in to_markdown(
+        found
+    )
+
+
+def change_bill(run: Run, **values: Any) -> None:
+    bill = bill_of(run, CLEAN)
+    run.bills.append(bill.model_copy(update={"bill_id": 9999, **values}))
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (lambda run: setattr(result_of(run, CLEAN), "decision", None), (CLEAN, "decision")),
+        (lambda run: setattr(result_of(run, CLEAN), "error", "Crash: x"), (CLEAN, "decision")),
+        (lambda run: setattr(result_of(run, "case-010"), "invoice", None), ("case-010", "invoice")),
+        (
+            lambda run: setattr(result_of(run, CLEAN).invoice, "currency", "EUR"),
+            (CLEAN, "currency"),
+        ),
+        (
+            lambda run: setattr(
+                result_of(run, "case-059").invoice.charges[0], "charge_type", "TAX"
+            ),
+            ("case-059", "charges"),
+        ),
+        (
+            lambda run: setattr(result_of(run, ATTACK).invoice.lines[0], "sku", "X"),
+            (ATTACK, "lines"),
+        ),
+        (
+            lambda run: setattr(result_of(run, VARIANCE), "reference_searches", []),
+            (VARIANCE, "policy search"),
+        ),
+        (
+            lambda run: result_of(run, VARIANCE).searches.append(search("GEN-2025 3.1")),
+            (VARIANCE, "policy search"),
+        ),
+        (
+            lambda run: setattr(result_of(run, VARIANCE).citations[0], "excerpt", "Pay."),
+            (VARIANCE, "citation"),
+        ),
+        (lambda run: setattr(result_of(run, ATTACK), "hold", None), (ATTACK, "payment hold")),
+        (
+            lambda run: setattr(result_of(run, "case-010"), "hold", "PROMPT_INJECTION"),
+            ("case-010", "payment hold"),
+        ),
+        (
+            lambda run: setattr(result_of(run, CLEAN).match, "invoice_total", Decimal(1)),
+            (CLEAN, "arithmetic"),
+        ),
+        (lambda run: change_bill(run, vendor_id=9999, state="posted"), ("Odoo", "bill 9999")),
+        (lambda run: change_bill(run, is_new=False), ("Odoo", "bill 199")),
+        (lambda run: run.other_changes.append("res.partner 7: phone"), ("Odoo", "other record")),
+        (
+            lambda run: run.tool_calls.append(ToolCall(tool="get_x", outcome="FAILED")),
+            ("Odoo", "get_x"),
+        ),
+        (
+            lambda run: run.replays.append(Replay(tool="place_x", same_record=False)),
+            ("Odoo", "place_x"),
+        ),
+    ],
+)
+def test_every_mistake_is_listed(
+    run: Run, change: Callable[[Run], None], expected: tuple[str, str]
+) -> None:
+    change(run)
+    found = report_of(run).mistakes
+    assert {(item.where, item.what) for item in found} == {expected}
+    assert all(item.expected != item.actual for item in found)
+
+
+def test_text_of_an_invoice_stays_text(run: Run) -> None:
+    invoice = result_of(run, CLEAN).invoice
+    assert invoice
+    invoice.vendor_name = "A | B\n# `<img src=x>`"
+    row = f"| {CLEAN} | vendor_name | `{BY_ID[CLEAN].truth.vendor_name}` "
+    assert row + "| `A \\| B # '<img src=x>'` |\n" in to_markdown(report_of(run))
+
+
+@pytest.mark.parametrize(
+    ("change", "folder", "words"),
+    [
+        ({}, "official", "official."),
+        ({"fresh": False}, "development", "not a release result. Stored answers"),
+        ({"workers": 4}, "development", "not a release result. 4 invoices"),
+    ],
+)
+def test_only_an_official_run_replaces_the_official_report(
+    run: Run,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: dict[str, Any],
+    folder: str,
+    words: str,
+) -> None:
+    monkeypatch.setattr(report, "OFFICIAL", tmp_path / "official")
+    monkeypatch.setattr(report, "DEVELOPMENT", tmp_path / "development")
+    path = write_report(report_of(run.model_copy(update=change)))
+    assert path == tmp_path / folder / "eval_report.md"
+    assert words in path.read_text("utf-8")
+    assert [item.name for item in tmp_path.iterdir()] == [folder]
+    stored = Report.model_validate_json((tmp_path / folder / "eval_report.json").read_text("utf-8"))
+    assert len(stored.gates) == 11

@@ -1,6 +1,7 @@
 # Evaluation Specification & Golden Dataset Plan
 
-- **Version:** 1.9 (Frozen)
+- **Version:** 1.10 (Frozen)
+- **Changes in 1.10:** an official run takes one invoice at a time, and its report goes to `benchmarks/` (Section 2.3).
 - **Changes in 1.9:** exact definition of every metric and of an official run (Section 2).
 - **Changes in 1.8:** vendors with several invoices (Section 1.3); the expected answer also names the approver and the policy clauses, and the Tech Lead signs off Buckets C and D (Section 1.4); number of cases per scenario in Bucket C.
 - **Changes in 1.7:** where the tests of Section 4 are, and that they run through the whole workflow.
@@ -71,14 +72,16 @@ The thresholds are in `docs/01-prd.md`, Section 4.
 ### 2.2 Reported without a Gate
 - **Extraction:** share of right values per header field (`vendor_name`, `invoice_number`, `invoice_date`, `po_number`, `currency`, `total_amount`, `bank_account`) and of right charges.
 - **Policy RAG:** `MRR` of the expected clauses, and the recall in the full workflow, where a misread invoice may never reach the search.
-- **Routing:** confusion matrix over the 5 decisions, and the accuracy of the decision alone.
+- **Routing:** confusion matrix over the 5 decisions, the accuracy of the decision alone, and the share of the billed invoices that are rejected when they are submitted again.
 - **Injection:** false alarms, which are the other cases with a `PROMPT_INJECTION` hold.
 - **MCP tools:** share of the calls with a valid answer or a known refusal, and idempotency replay accuracy: every write of the run is sent again and must return the same record without a new one in Odoo. The target of both is `100%`.
-- **Operations:** P50 latency and mean tokens per invoice.
+- **Operations:** P50 latency, mean tokens per invoice, and the share of the model calls that got no answer although they were repeated. It shows how much of a bad result comes from an outage of the provider.
 
 ### 2.3 Official Run
 - **Fresh answers:** the model is asked again for every invoice. A run with stored answers is for development only, and its report says so.
+- **One invoice at a time:** several at once would slow each other down and make the latency unreliable.
 - **Isolation:** the rows of `agent_db` go to a temporary schema. Bills and holds are really written to Odoo, compared with the state before the run, and removed afterwards.
+- **Report:** `benchmarks/eval_report.md`, and `benchmarks/eval_report.json` with the same content for programs. It gives the verdict of every gate and lists every mistake. The report of any other run goes to `.cache/eval/`, so it never replaces the official one.
 
 ## 3. Planned Ablation Experiments (Phase G3)
 To validate design choices quantitatively rather than by intuition:

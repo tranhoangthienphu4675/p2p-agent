@@ -4,7 +4,8 @@
 
 It sends the synthetic invoice images to Google and needs the Docker stack with the golden data.
 It creates draft bills and payment holds in Odoo and removes them at the end. The rows of agent_db
-go to a temporary schema. See docs/05-eval-spec.md, Section 2.
+go to a temporary schema. An official run writes its report to benchmarks/, any other run to
+.cache/eval/. See docs/05-eval-spec.md, Section 2.
 """
 
 import argparse
@@ -24,9 +25,9 @@ from time import monotonic, perf_counter, sleep
 from typing import Any, Protocol
 
 import psycopg
-from ingest_policies import POLICIES, read_corpus
 from mcp import Client
-from metrics import CaseResult, Replay, Run, ToolCall, release_gates
+from metrics import CaseResult, Replay, Run, ToolCall
+from report import build_report, load_policies, write_report
 from sandbox import compare, remove_writes, take_snapshot, temporary_agent_db
 from seed_fatura_to_odoo import MANIFEST, verify_case
 from truth import map_to_order, read_invoice
@@ -60,7 +61,7 @@ from shared.types import ContractModel
 ROOT = Path(__file__).parents[2]
 IMAGES = ROOT / "data/golden/images"
 STORED_ANSWERS = ROOT / ".cache/llm"
-OUTPUT = ROOT / ".cache/eval/run.json"
+RUNS = ROOT / ".cache/eval"
 # Seconds between two calls. 15 per minute are allowed, and the provider repeats some by itself.
 FREE_TIER_DELAY = 6.0
 WORKERS = 4  # for everything that is not measured
@@ -249,6 +250,7 @@ async def evaluate(
         started_at=started_at,
         model=model_name,
         fresh=fresh,
+        workers=workers,
         cases=[result for result, _ in first],
         second_submissions={result.case_id: result.decision for result, _ in second},
         bills=bills,
@@ -361,7 +363,6 @@ def main() -> int:
         default=1,
         help="invoices at the same time; with more than 1, the latency is not reliable",
     )
-    parser.add_argument("--output", type=Path, default=OUTPUT)
     args = parser.parse_args()
 
     cases = Manifest.model_validate_json(MANIFEST.read_text(encoding="utf-8")).cases
@@ -377,7 +378,7 @@ def main() -> int:
         print(*problems, "Odoo differs: run scripts/seed_fatura_to_odoo.py --reset", sep="\n")
         return 1
 
-    logging.getLogger("httpx").setLevel(logging.WARNING)  # else one line for every model call
+    logging.getLogger("httpx2").setLevel(logging.WARNING)  # else one line for every model call
     limit = RateLimit(args.delay)
     before = take_snapshot(odoo)
     with (
@@ -399,22 +400,20 @@ def main() -> int:
             )
         finally:
             remove_writes(odoo, agent_db_url)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(run.model_dump_json(indent=1), encoding="utf-8")
+    RUNS.mkdir(parents=True, exist_ok=True)
+    stored = RUNS / f"run-{run.started_at:%Y%m%d-%H%M%S}.json"  # to build the report again
+    stored.write_text(run.model_dump_json(indent=1), encoding="utf-8")
 
-    policies = {f"{c.document.doc_id} {c.clause_id}": c for c in read_corpus(POLICIES)}
-    for gate in release_gates(cases, run, policies):
-        value = "no data" if gate.value is None else f"{float(gate.value):.4f}"
-        sign = "<=" if gate.at_most else ">="
-        verdict = "PASS" if gate.passed else "FAIL"
-        print(f"{verdict}  {gate.name}: {value} ({sign} {float(gate.limit):g})")
-    print(f"results in {args.output}")
+    report = build_report(cases, run, load_policies())
+    for gate in report.gates:
+        print("PASS" if gate.passed else "FAIL", f" {gate.name}: {gate} ({gate.target()})")
+    print(f"report in {write_report(report)}, results in {stored}")
 
     bills, changes = compare(before, take_snapshot(odoo))
     left = [f"bill {bill.bill_id}" for bill in bills if bill.is_new] + changes
     if left:
         print("left in Odoo, please check:", *left, sep="\n  ")
-    return 1 if left else 0
+    return 0 if report.passed and not left else 1
 
 
 if __name__ == "__main__":
