@@ -35,6 +35,7 @@ from truth import map_to_order, read_invoice
 from agent.extractor import mapped_lines
 from agent.graph import State, Workflow, open_checkpointer, process_invoice
 from agent.matching import match_invoice, required_rules
+from agent.models import AnyRule, RuleType
 from agent.odoo_tools import OdooTools
 from agent.providers import (
     DEFAULT_MODEL,
@@ -276,24 +277,33 @@ def search_as_printed(
     case: Case, odoo: OdooClient, agent_db_url: str, provider: ModelProvider
 ) -> list[PolicySearch]:
     """The policy search of the workflow, for an invoice that was read without a mistake."""
+    with psycopg.connect(agent_db_url) as conn:
+        required = rules_as_printed(case, odoo, load_rules(conn))
+        return find_evidence(
+            conn,
+            required,
+            case.odoo.department,
+            case.truth.invoice_date,
+            rewrite_with(provider),
+        ).searches
+
+
+def rules_as_printed(
+    case: Case, odoo: OdooClient, rules: Sequence[AnyRule]
+) -> list[tuple[RuleType, AnyRule | None]]:
     invoice = read_invoice(case)
     order = get_purchase_order(odoo, case.truth.po_number or "")
     vendor = get_vendor_profile(odoo, case.truth.vendor_name)
-    with psycopg.connect(agent_db_url) as conn:
-        rules = load_rules(conn)
-        match = match_invoice(
-            invoice.header(),
-            mapped_lines(invoice, map_to_order(case, order)),
-            invoice.surcharges(),
-            order,
-            list_goods_receipts(odoo, order.po_number),
-            list_existing_bills(odoo, vendor.vendor_id).bills,
-            rules,
-        )
-        required = required_rules(match, order, invoice.invoice_date, rules)
-        return find_evidence(
-            conn, required, order.department, invoice.invoice_date, rewrite_with(provider)
-        ).searches
+    match = match_invoice(
+        invoice.header(),
+        mapped_lines(invoice, map_to_order(case, order)),
+        invoice.surcharges(),
+        order,
+        list_goods_receipts(odoo, order.po_number),
+        list_existing_bills(odoo, vendor.vendor_id).bills,
+        rules,
+    )
+    return required_rules(match, order, invoice.invoice_date, rules)
 
 
 def _to_result(

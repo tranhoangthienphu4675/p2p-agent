@@ -187,8 +187,8 @@
 - [x] Emit structured JSON + Markdown benchmark report (`benchmarks/eval_report.md`) with automated Pass/Fail verdict against all 11 KPI Release Gates.
 
 ### PR 12: 4 Ablation Experiments & Error-Driven Tuning
-- [ ] Run **Ablation 1 (RAG Retrieval):** Dense-only vs. Hybrid (`BM25 + Vector + RRF`) vs. Hybrid + Reranker + Corrective RAG.
-- [ ] Run **Ablation 2 (Temporal Filtering):** Pre-retrieval `status/effective_date` filter ON vs. OFF on Bucket C (`S7`).
+- [x] Run **Ablation 1 (RAG Retrieval):** Dense-only vs. Hybrid (`BM25 + Vector + RRF`) vs. Hybrid + Reranker + Corrective RAG.
+- [x] Run **Ablation 2 (Temporal Filtering):** Pre-retrieval `status/effective_date` filter ON vs. OFF on Bucket C (`S7`).
 - [ ] Run **Ablation 3 (Extraction Prompting):** Zero-shot vs. Few-shot + schema self-correction retry on noisy FATURA layouts.
 - [ ] Run **Ablation 4 (Model Trade-off):** Fast low-cost model vs. stronger reasoning model (accuracy vs. P95 latency vs. estimated cost).
 - [ ] Diagnose failures from confusion matrix, tune prompts/chunking/reranker (never hardcode case IDs), and re-run full 80-case eval until **all 11 Release Gates pass**.

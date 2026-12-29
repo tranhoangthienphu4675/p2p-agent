@@ -1,6 +1,7 @@
 # Evaluation Specification & Golden Dataset Plan
 
-- **Version:** 1.10 (Frozen)
+- **Version:** 1.11 (Frozen)
+- **Changes in 1.11:** exact definition of the four ablation experiments (Section 3).
 - **Changes in 1.10:** an official run takes one invoice at a time, and its report goes to `benchmarks/` (Section 2.3).
 - **Changes in 1.9:** exact definition of every metric and of an official run (Section 2).
 - **Changes in 1.8:** vendors with several invoices (Section 1.3); the expected answer also names the approver and the policy clauses, and the Tech Lead signs off Buckets C and D (Section 1.4); number of cases per scenario in Bucket C.
@@ -83,12 +84,15 @@ The thresholds are in `docs/01-prd.md`, Section 4.
 - **Isolation:** the rows of `agent_db` go to a temporary schema. Bills and holds are really written to Odoo, compared with the state before the run, and removed afterwards.
 - **Report:** `benchmarks/eval_report.md`, and `benchmarks/eval_report.json` with the same content for programs. It gives the verdict of every gate and lists every mistake. The report of any other run goes to `.cache/eval/`, so it never replaces the official one.
 
-## 3. Planned Ablation Experiments (Phase G3)
-To validate design choices quantitatively rather than by intuition:
-1. **RAG Retrieval Ablation:** Dense Vector only vs. Hybrid (`BM25 + Vector + RRF`) vs. Hybrid + Reranker + Corrective loop.
-2. **Temporal Filtering Test:** With vs. without pre-retrieval `status/effective_date` hard filter on Bucket C (`S7`).
-3. **Extraction Prompting:** Zero-shot vs. Few-shot / self-correction retry on noisy FATURA layouts.
-4. **Model Comparison:** Fast low-cost model vs. stronger reasoning model across routing accuracy, latency, and cost per invoice.
+## 3. Ablation Experiments (Phase G3)
+To validate design choices quantitatively rather than by intuition. Each experiment changes one part and leaves the rest as it is. The tables are in `benchmarks/`, with the conclusions in `benchmarks/README.md`. The samples are small, so a difference of one or two cases proves nothing.
+
+1. **RAG Retrieval Ablation:** Dense Vector only vs. Hybrid (`Vector + full text + RRF`) vs. Hybrid + Reranker vs. Hybrid + Reranker + Corrective loop, which is the workflow. Dense Vector + Corrective loop shows whether the parts in between are needed.
+   - **Questions:** the golden cases lead to only 8 different questions, because the questions are fixed in code. So 20 free questions in other words are added, each asked for the 3 departments. Both sets are reported separately.
+   - **Measured:** `Recall@5`, which decides whether the workflow has its evidence, the share of the clauses that come first, `MRR`, and the median time of a search.
+2. **Temporal Filtering Test:** the full search with vs. without the pre-retrieval `status/effective_date` hard filter, on the `S7` cases, on all golden cases and on the free questions. The department filter stays on. Measured: the share of expired clauses among the results, `Recall@5`, and the share of the clauses that come first.
+3. **Extraction Prompting:** Zero-shot vs. Few-shot / self-correction retry on noisy FATURA layouts. The examples of the few-shot prompt are FATURA images outside the 80 cases, so the model never sees an answer of the evaluation.
+4. **Model Comparison:** `gemini-3.5-flash-lite` vs. the stronger `gemini-helium` in the full workflow, across routing accuracy, latency, and cost per invoice.
 
 *(Note: Ground-truth labels for Bucket D and tricky Bucket C cases are manually reviewed by Tech Lead so evaluation is independent of code-generation prompts.)*
 

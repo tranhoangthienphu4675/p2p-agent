@@ -171,6 +171,13 @@ While developing, `--stored-answers` uses the answers in `.cache/llm` and asks G
 ones; that report goes to `.cache/eval/`. The command ends with an error if a gate fails.
 `docs/05-eval-spec.md`, Section 2, defines every number.
 
+The ablations measure what single parts of the design add. `benchmarks/README.md` has the conclusions.
+The policy search takes about a minute and asks Gemini only to rewrite a few questions:
+
+```bash
+PYTHONPATH=scripts uv run --env-file .env python tests/eval/ablate_search.py
+```
+
 ## Checks
 
 ```bash

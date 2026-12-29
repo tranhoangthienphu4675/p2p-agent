@@ -160,7 +160,7 @@ def test_order_without_a_department_is_not_searched(monkeypatch: pytest.MonkeyPa
 
 
 def test_fuse_prefers_clauses_that_are_high_in_both_rankings() -> None:
-    a, b, c, d = (("DOC", name) for name in "abcd")
+    a, b, c, d = (PolicyClause(doc_id="DOC", clause_id=name, content="") for name in "abcd")
     assert fuse([[a, b, c], [b, d]]) == [b, a, d, c]
     assert fuse([[b, a], [a, b]]) == [a, b]  # equal scores: always the same order
     assert fuse([[], []]) == []

@@ -7,7 +7,7 @@ answers, with the policy files and with what is really in Odoo.
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from fractions import Fraction
 from math import floor
@@ -20,7 +20,7 @@ from agent.models import MatchResult
 from agent.providers import ModelCall, count_tokens
 from agent.rag import Citation, PolicyClause, PolicySearch, is_grounded
 from golden.models import Case, InvoiceLine
-from mcp_odoo_server.schemas import PurchaseOrder, RiskCode
+from mcp_odoo_server.schemas import Department, PurchaseOrder, RiskCode
 from shared.hashing import normalize_invoice_ref
 from shared.types import ContractModel, Decision, HitlReason, Money
 
@@ -255,7 +255,7 @@ def rank(expected: str, searches: Iterable[PolicySearch]) -> int | None:
 def policy_leakage(pairs: Pairs, policies: Policies) -> Share:
     """The share of the found clauses that the search must not return."""
     return share(
-        not is_in_force(clause, case, policies)
+        not is_in_force(clause, case.odoo.department, case.truth.invoice_date, policies)
         for case, result in pairs
         for clause in found_clauses(result)
     )
@@ -280,12 +280,15 @@ def is_faithful(citation: Citation, case: Case, result: CaseResult, policies: Po
     clause = policies.get(name_of(citation))
     is_approval = clause is not None and clause.policy_type == "APPROVAL_MATRIX"
     supports = name_of(citation) in case.clauses or (
-        is_approval and is_in_force(citation, case, policies)
+        is_approval
+        and is_in_force(citation, case.odoo.department, case.truth.invoice_date, policies)
     )
     return supports and is_grounded(citation, found)
 
 
-def is_in_force(found: PolicyClause | Citation, case: Case, policies: Policies) -> bool:
+def is_in_force(
+    found: PolicyClause | Citation, department: Department, day: date, policies: Policies
+) -> bool:
     """According to the policy file. An unknown clause is not in force."""
     clause = policies.get(name_of(found))
     if clause is None:
@@ -293,8 +296,8 @@ def is_in_force(found: PolicyClause | Citation, case: Case, policies: Policies) 
     document = clause.document
     return (
         document.status == "ACTIVE"
-        and document.effective_from <= case.truth.invoice_date <= document.effective_to
-        and document.department in ("ALL", case.odoo.department)
+        and document.effective_from <= day <= document.effective_to
+        and document.department in ("ALL", department)
     )
 
 

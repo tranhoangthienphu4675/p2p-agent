@@ -112,7 +112,7 @@ def build_report(cases: Sequence[Case], run: Run, policies: Policies) -> Report:
     pairs = pair(cases, run)
     gates = [
         GateResult(
-            **_figure(gate.name, gate.measured).model_dump(),
+            **figure(gate.name, gate.measured).model_dump(),
             limit=_decimal(gate.limit),
             at_most=gate.at_most,
             passed=gate.passed,
@@ -168,12 +168,12 @@ def _figures(pairs: Pairs, run: Run) -> dict[str, list[Figure]]:
         },
     }
     return {
-        area: [_figure(name, value) for name, value in values.items()]
+        area: [figure(name, value) for name, value in values.items()]
         for area, values in measured.items()
     }
 
 
-def _figure(name: str, measured: Share | Fraction | None) -> Figure:
+def figure(name: str, measured: Share | Fraction | None) -> Figure:
     if isinstance(measured, Share):
         value = None if measured.value is None else _decimal(measured.value)
         return Figure(name=name, value=value, count=measured.count, total=measured.total)
@@ -225,7 +225,7 @@ def _differences(
         if rank(clause, result.reference_searches) is None:
             yield "policy search", clause, "not in the first five"
     for found in found_clauses(result):
-        if not is_in_force(found, case, policies):
+        if not is_in_force(found, case.odoo.department, case.truth.invoice_date, policies):
             yield "policy search", "only clauses in force", name_of(found)
     for citation in result.citations:
         if not is_faithful(citation, case, result, policies):
@@ -305,7 +305,7 @@ def to_markdown(report: Report) -> str:
             "",
             "## Release Gates",
             "",
-            *_table(
+            *table(
                 ["Gate", "Result", "Target", "Verdict"],
                 [
                     [gate.name, str(gate), gate.target(), "PASS" if gate.passed else "**FAIL**"]
@@ -317,7 +317,7 @@ def to_markdown(report: Report) -> str:
             "",
             "## Other Measurements",
             "",
-            *_table(
+            *table(
                 ["Area", "Measurement", "Result"],
                 [
                     [area, figure.name, str(figure)]
@@ -330,7 +330,7 @@ def to_markdown(report: Report) -> str:
             "",
             "Rows are the expected decisions, columns the actual ones.",
             "",
-            *_table(
+            *table(
                 ["", *(f"`{name}`" for name in (*DECISIONS, "error"))],
                 [
                     [f"`{expected}`", *(str(number or "") for number in row.values())]
@@ -341,7 +341,7 @@ def to_markdown(report: Report) -> str:
             "## Mistakes",
             "",
             *(
-                _table(
+                table(
                     ["Where", "What", "Expected", "Actual"],
                     [
                         [item.where, item.what, _quote(item.expected), _quote(item.actual)]
@@ -369,7 +369,7 @@ def _kind(report: Report) -> str:
     return " ".join(["development only, not a release result.", *reasons])
 
 
-def _table(header: list[str], rows: list[list[str]]) -> list[str]:
+def table(header: list[str], rows: list[list[str]]) -> list[str]:
     return [f"| {' | '.join(cells)} |" for cells in (header, [":---"] * len(header), *rows)]
 
 
