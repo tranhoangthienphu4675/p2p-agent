@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
 from time import monotonic, perf_counter, sleep
-from typing import Any, Protocol
+from typing import Any, Protocol, get_args
 
 import psycopg
 from mcp import Client
@@ -39,11 +39,13 @@ from agent.models import AnyRule, RuleType
 from agent.odoo_tools import OdooTools
 from agent.providers import (
     DEFAULT_MODEL,
+    DEFAULT_THINKING,
     Document,
     GeminiProvider,
     ModelProvider,
     ModelReply,
     ModelRequest,
+    Thinking,
 )
 from agent.rag import Citation, PolicySearch, find_evidence, load_rules, rewrite_with
 from golden.models import Case, Manifest
@@ -66,6 +68,7 @@ RUNS = ROOT / ".cache/eval"
 # Seconds between two calls. 15 per minute are allowed, and the provider repeats some by itself.
 FREE_TIER_DELAY = 6.0
 WORKERS = 4  # for everything that is not measured
+MAX_UNANSWERED = 5  # invoices in a row; every further one would only use up the free quota
 
 
 # --- The model ---
@@ -96,23 +99,31 @@ class RateLimit:
 
 
 class Gemini:
-    def __init__(self, limit: RateLimit, answers: Path) -> None:
+    def __init__(
+        self, limit: RateLimit, answers: Path, thinking: Thinking = DEFAULT_THINKING
+    ) -> None:
         self.waited = 0.0
         self.answers = answers
+        self.thinking = thinking
         self._limit = limit
 
     def __call__(self, max_calls: int, max_tokens: int) -> ModelProvider:
-        return _PatientGemini(self, max_calls, max_tokens)
+        return PatientGemini(self, max_calls, max_tokens)
 
     def wait(self) -> None:
         self.waited += self._limit.wait()
 
 
-class _PatientGemini(GeminiProvider):
+class PatientGemini(GeminiProvider):
     """Waits before a call and not inside it, so that the recorded latency is the real one."""
 
     def __init__(self, model: Gemini, max_calls: int, max_tokens: int) -> None:
-        super().__init__(max_calls=max_calls, max_tokens=max_tokens, cache_dir=model.answers)
+        super().__init__(
+            thinking=model.thinking,
+            max_calls=max_calls,
+            max_tokens=max_tokens,
+            cache_dir=model.answers,
+        )
         self._gemini = model
 
     def _reply(self, request: ModelRequest) -> ModelReply:
@@ -176,6 +187,10 @@ def _count_records(odoo: OdooClient, key: str) -> list[int]:
 # --- The run ---
 
 
+class NoAnswers(Exception):
+    """The provider has an outage, or the free quota of the day is used up."""
+
+
 async def evaluate(
     cases: Sequence[Case],
     odoo: OdooClient,
@@ -183,12 +198,14 @@ async def evaluate(
     model_for: Callable[[Case], Model],
     *,
     model_name: str,
+    thinking: Thinking,
     fresh: bool,
     workers: int = 1,
 ) -> Run:
     """Process every invoice, submit the billed ones again, and send every write again.
 
-    What the run writes to Odoo stays there: remove_writes deletes it.
+    What the run writes to Odoo stays there: remove_writes deletes it. An outage ends
+    the run with a group of errors that contains NoAnswers.
     """
     started_at = datetime.now(UTC)
     before = await asyncio.to_thread(take_snapshot, odoo)
@@ -210,8 +227,10 @@ async def evaluate(
         Client(build_server(odoo, agent_db_url)) as client,
         open_checkpointer(agent_db_url) as checkpointer,
     ):
+        unanswered = 0
 
         async def process(case: Case) -> tuple[CaseResult, RecordedTools]:
+            nonlocal unanswered
             tools, model = RecordedTools(client), model_for(case)
             graph = Workflow(tools, agent_db_url, model).compile(checkpointer)
             image = Document((IMAGES / f"{case.case_id}.jpg").read_bytes(), "image/jpeg")
@@ -226,6 +245,10 @@ async def evaluate(
             result = _to_result(case, state, tools, seconds, citations, error)
             result.reference_searches = searches.get(case.case_id, [])
             print(f"{case.case_id}  {result.decision or result.error}", flush=True)
+            refused = any(call.status == "FAILED" for call in result.calls)
+            unanswered = unanswered + 1 if refused else 0
+            if unanswered == MAX_UNANSWERED:
+                raise NoAnswers
             return result, tools
 
         first = await _in_parallel(process, cases, workers)
@@ -250,6 +273,7 @@ async def evaluate(
     return Run(
         started_at=started_at,
         model=model_name,
+        thinking=thinking,
         fresh=fresh,
         workers=workers,
         cases=[result for result, _ in first],
@@ -358,9 +382,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Measure the release gates on the golden cases.")
     parser.add_argument(
         "--stored-answers",
-        action="store_true",
-        help=f"for development: use the model answers in {STORED_ANSWERS.relative_to(ROOT)}",
+        type=Path,
+        nargs="?",
+        const=STORED_ANSWERS,
+        metavar="FOLDER",
+        help="for development: use the model answers of an earlier run, by default those in "
+        f"{STORED_ANSWERS.relative_to(ROOT)}, and add the missing ones",
     )
+    parser.add_argument("--thinking", choices=get_args(Thinking), default=DEFAULT_THINKING)
     parser.add_argument(
         "--delay",
         type=float,
@@ -395,19 +424,25 @@ def main() -> int:
         tempfile.TemporaryDirectory() as new_answers,
         temporary_agent_db(os.environ["AGENT_DB_URL"]) as agent_db_url,
     ):
-        answers = STORED_ANSWERS if args.stored_answers else Path(new_answers)
+        answers = args.stored_answers or Path(new_answers)
         try:
             run = asyncio.run(
                 evaluate(
                     cases,
                     odoo,
                     agent_db_url,
-                    lambda case: Gemini(limit, answers),
+                    lambda case: Gemini(limit, answers, args.thinking),
                     model_name=DEFAULT_MODEL,
+                    thinking=args.thinking,
                     fresh=not args.stored_answers,
                     workers=args.workers,
                 )
             )
+        except ExceptionGroup as errors:  # the MCP client puts every error into a group
+            if errors.subgroup(NoAnswers) is None:
+                raise
+            print(f"stopped: {MAX_UNANSWERED} invoices in a row got no answer. Try again later.")
+            return 1
         finally:
             remove_writes(odoo, agent_db_url)
     RUNS.mkdir(parents=True, exist_ok=True)

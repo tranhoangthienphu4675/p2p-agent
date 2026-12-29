@@ -57,6 +57,14 @@ def test_the_wait_is_known_and_not_part_of_the_latency(
     assert model.waited == waited
 
 
+def test_the_chosen_thinking_level_reaches_the_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "not a key")
+    provider = Gemini(RateLimit(0), tmp_path, "high")(8, 1000)
+    assert provider.model_for("extract_structured").endswith(":high")
+
+
 def tools_with(*answers: dict[str, Any] | str) -> RecordedTools:
     """A server that gives these answers. A text is an error."""
     remaining = iter(answers)

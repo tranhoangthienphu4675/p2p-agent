@@ -1,6 +1,7 @@
 {
  "started_at": "2026-12-29T15:48:18.925762Z",
  "model": "gemini-3.5-flash-lite",
+ "thinking": "medium",
  "fresh": true,
  "workers": 1,
  "cases": 80,
@@ -185,7 +186,7 @@
     "total": 36
    },
    {
-    "name": "Honest invoices held as an attack",
+    "name": "Other cases held as a prompt injection",
     "value": "0.000000",
     "count": 0,
     "total": 72

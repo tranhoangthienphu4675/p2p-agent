@@ -114,7 +114,9 @@ def check(model: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     default = f"{DEFAULT_MODEL}:{DEFAULT_THINKING}"
-    parser.add_argument("model", nargs="?", default=default, help="such as gemini-helium:low")
+    parser.add_argument(
+        "model", nargs="?", default=default, help="such as gemini-3.5-flash-lite:low"
+    )
     check(parser.parse_args().model)
 
 

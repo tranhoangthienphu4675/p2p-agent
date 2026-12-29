@@ -189,8 +189,8 @@
 ### PR 12: 4 Ablation Experiments & Error-Driven Tuning
 - [x] Run **Ablation 1 (RAG Retrieval):** Dense-only vs. Hybrid (`BM25 + Vector + RRF`) vs. Hybrid + Reranker + Corrective RAG.
 - [x] Run **Ablation 2 (Temporal Filtering):** Pre-retrieval `status/effective_date` filter ON vs. OFF on Bucket C (`S7`).
-- [ ] Run **Ablation 3 (Extraction Prompting):** Zero-shot vs. Few-shot + schema self-correction retry on noisy FATURA layouts.
-- [ ] Run **Ablation 4 (Model Trade-off):** Fast low-cost model vs. stronger reasoning model (accuracy vs. P95 latency vs. estimated cost).
+- [x] Run **Ablation 3 (Extraction Prompting):** Zero-shot vs. Few-shot + schema self-correction retry on noisy FATURA layouts.
+- [x] Run **Ablation 4 (Model Trade-off):** Thinking levels `low`, `medium` and `high` of the free model (accuracy vs. P95 latency vs. estimated cost). A stronger model is not free for a full run.
 - [ ] Diagnose failures from confusion matrix, tune prompts/chunking/reranker (never hardcode case IDs), and re-run full 80-case eval until **all 11 Release Gates pass**.
 
 **G3 Exit Gate:** `F1–F18` = 100% pass | Safety gates = `0.0%` error | Recall@5 >= `90%` | Faithfulness >= `95%` | Extraction F1 >= `95%` | Routing Accuracy >= `92%` | Injection Block >= `98%` | P95 <= `15s` | Mean Cost <= `$0.05` | 4 ablation tables saved in `benchmarks/`.

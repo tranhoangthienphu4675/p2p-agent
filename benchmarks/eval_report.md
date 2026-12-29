@@ -6,7 +6,7 @@
 
 - **Run:** official. The model was asked again for every invoice, one invoice at a time.
 - **Date:** 2026-12-29 15:48 UTC
-- **Model:** `gemini-3.5-flash-lite`
+- **Model:** `gemini-3.5-flash-lite`, thinking level `medium`
 
 ## Release Gates
 
@@ -42,7 +42,7 @@ The F1 counts every invoice line twice: as printed and as read.
 | Policy search | Context Recall@5 in the full workflow | 79.2% (38/48) |
 | Routing | Decision alone, without reason and approver | 92.5% (74/80) |
 | Routing | Billed invoices rejected when submitted again | 100.0% (36/36) |
-| Routing | Honest invoices held as an attack | 0.0% (0/72) |
+| Routing | Other cases held as a prompt injection | 0.0% (0/72) |
 | MCP tools | Valid calls (target 100%) | 100.0% (674/674) |
 | MCP tools | Repeated writes with the same record (target 100%) | 100.0% (53/53) |
 | Operations | P50 latency (seconds) | 10.457 |

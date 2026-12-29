@@ -96,7 +96,9 @@ def check(model: str, thinking: Thinking, workers: int, timeout: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     default = f"{DEFAULT_MODEL}:{DEFAULT_THINKING}"
-    parser.add_argument("model", nargs="?", default=default, help="such as gemini-helium:low")
+    parser.add_argument(
+        "model", nargs="?", default=default, help="such as gemini-3.5-flash-lite:low"
+    )
     parser.add_argument("--workers", type=int, default=3, help="invoices read at the same time")
     parser.add_argument("--timeout", type=int, default=API_TIMEOUT, help="seconds for each call")
     arguments = parser.parse_args()

@@ -51,6 +51,7 @@ from metrics import (
 )
 from seed_fatura_to_odoo import MANIFEST
 
+from agent.providers import DEFAULT_THINKING, Thinking
 from golden.models import Case, Manifest
 from shared.types import ContractModel, Decision, format_money
 
@@ -94,6 +95,7 @@ class Mistake(ContractModel):
 class Report(ContractModel):
     started_at: datetime
     model: str
+    thinking: Thinking
     fresh: bool
     workers: int
     cases: int
@@ -105,7 +107,7 @@ class Report(ContractModel):
 
     @property
     def official(self) -> bool:
-        return self.fresh and self.workers == 1
+        return self.fresh and self.workers == 1 and self.thinking == DEFAULT_THINKING
 
 
 def build_report(cases: Sequence[Case], run: Run, policies: Policies) -> Report:
@@ -123,6 +125,7 @@ def build_report(cases: Sequence[Case], run: Run, policies: Policies) -> Report:
     return Report(
         started_at=run.started_at,
         model=run.model,
+        thinking=run.thinking,
         fresh=run.fresh,
         workers=run.workers,
         cases=len(cases),
@@ -153,7 +156,7 @@ def _figures(pairs: Pairs, run: Run) -> dict[str, list[Figure]]:
             "Billed invoices rejected when submitted again": share(
                 decision == "REJECTED_DUPLICATE" for decision in again
             ),
-            "Honest invoices held as an attack": false_alarms(pairs),
+            "Other cases held as a prompt injection": false_alarms(pairs),
         },
         "MCP tools": {
             "Valid calls (target 100%)": valid_tool_calls(run),
@@ -301,7 +304,7 @@ def to_markdown(report: Report) -> str:
             "",
             f"- **Run:** {_kind(report)}",
             f"- **Date:** {report.started_at:%Y-%m-%d %H:%M} UTC",
-            f"- **Model:** `{report.model}`",
+            f"- **Model:** `{report.model}`, thinking level `{report.thinking}`",
             "",
             "## Release Gates",
             "",
@@ -360,6 +363,8 @@ def _kind(report: Report) -> str:
     if report.official:
         return "official. The model was asked again for every invoice, one invoice at a time."
     reasons = []
+    if report.thinking != DEFAULT_THINKING:
+        reasons.append(f"The workflow normally uses the thinking level {DEFAULT_THINKING}.")
     if not report.fresh:
         reasons.append("Stored answers of the model were used.")
     if report.workers > 1:

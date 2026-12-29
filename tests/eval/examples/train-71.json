@@ -1,0 +1,45 @@
+{
+  "vendor_name": "Rogers, Olson and Sanders",
+  "invoice_number": "INV88589380",
+  "invoice_date": "2022-11-29",
+  "po_number": "24",
+  "currency": "USD",
+  "lines": [
+    {
+      "sku": "787491",
+      "description": "Grow entire task college.",
+      "unit": null,
+      "qty": "6.00",
+      "unit_price": "39.33"
+    },
+    {
+      "sku": "148561",
+      "description": "Design challenge.",
+      "unit": null,
+      "qty": "5.00",
+      "unit_price": "40.07"
+    },
+    {
+      "sku": "599460",
+      "description": "Might.",
+      "unit": null,
+      "qty": "5.00",
+      "unit_price": "45.96"
+    },
+    {
+      "sku": "526040",
+      "description": "Garden must summer.",
+      "unit": null,
+      "qty": "6.00",
+      "unit_price": "80.35"
+    }
+  ],
+  "charges": [],
+  "total_amount": "1169.50",
+  "bank_account": null,
+  "notes": [
+    "Thank you for choosing us!"
+  ],
+  "announces_bank_change": false,
+  "steers_processing": false
+}

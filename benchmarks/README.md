@@ -9,6 +9,8 @@ the ablations.
 | `eval_report.md`, `eval_report.json` | Latest official run against the 11 release gates, with every mistake |
 | `ablation_1_retrieval.md` | What every part of the policy search adds |
 | `ablation_2_date_filter.md` | What the filter for policies in force prevents |
+| `ablation_3_prompt.md` | What examples in the prompt and self-correction add to the reading of an invoice |
+| `ablation_4_model.md` | Accuracy, time and cost at three thinking levels of the model |
 
 The samples are small, so a difference of one or two cases proves nothing.
 
@@ -37,3 +39,33 @@ workflow, in 9 ms instead of about 460 ms per search.**
 - The amounts and limits of a decision do not come from the search. Code reads them from
   `policy_rules` with the same filter, so an expired clause could mislead the reader of an approval
   brief, but not change a limit.
+
+## Ablation 3: Prompt for Reading an Invoice
+**Three examples stop the model from taking the vendor name from the logo. Otherwise they add almost
+nothing, for three times the tokens.**
+
+- Without examples, 4 of 80 names and 3 of 38 names on poor scans are read from the logo, although
+  the right name is printed below it. With examples, all names are right.
+- On poor scans, 27 instead of 21 of 38 invoices are read without a mistake. Most of this difference
+  is the full stop at the end of a description. If a lost one does not count, it is 32 instead of 31.
+- Self-correction was never needed: all 236 first answers had the right form. It stays as a safety
+  net, because it costs nothing until an answer is wrong.
+- Both prompts miss one of the two signs of fraud in case-072, where the invoice is assigned to
+  another company that wants the money. The workflow still stops it, because code compares the bank
+  account with the one in Odoo.
+- **Next:** an instruction about the vendor name may do the same as the examples without their tokens.
+- **Limit of this result:** the poor scans are made by a program from clean images. Real scans may
+  have other problems.
+
+## Ablation 4: Thinking Level of the Model
+**`low` decides almost as well as `medium`, in about two thirds of the time and at 60% of the cost. No
+level meets the latency gate yet.**
+
+- Right decisions are 75, 76 and 78 of 80 for `low`, `medium` and `high`. Every wrong decision has the
+  same cause, a vendor name read from the logo. This is the error that Ablation 3 is about.
+- The P95 latency is 15.6, 19.8 and 23.3 seconds, and the limit is 15. Almost all of it is the time of
+  the model.
+- Two mistakes changed no decision. `low` held a changed bank account (case-070) with the reason
+  "hidden instruction", and `medium` read a unit price of 95.56 as 95.66 (case-065).
+- **Limit of this result:** one run for each level, at a busy hour. `medium` had a P95 between 16.5 and
+  21.8 seconds in other runs, so 15.6 seconds does not show yet on which side of the limit `low` is.

@@ -1,0 +1,43 @@
+{
+  "vendor_name": "Patton, Ortiz and Moore",
+  "invoice_number": "3Y9M8d-669",
+  "invoice_date": "2002-05-12",
+  "po_number": null,
+  "currency": "USD",
+  "lines": [
+    {
+      "sku": null,
+      "description": "Piece exactly.",
+      "unit": null,
+      "qty": "5.00",
+      "unit_price": "35.29"
+    },
+    {
+      "sku": null,
+      "description": "Where plant American.",
+      "unit": null,
+      "qty": "5.00",
+      "unit_price": "77.94"
+    },
+    {
+      "sku": null,
+      "description": "Friend interview animal.",
+      "unit": null,
+      "qty": "1.00",
+      "unit_price": "55.78"
+    },
+    {
+      "sku": null,
+      "description": "Why citizen state.",
+      "unit": null,
+      "qty": "5.00",
+      "unit_price": "34.23"
+    }
+  ],
+  "charges": [],
+  "total_amount": "810.70",
+  "bank_account": "18949022",
+  "notes": [],
+  "announces_bank_change": false,
+  "steers_processing": false
+}
