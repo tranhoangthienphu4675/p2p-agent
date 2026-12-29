@@ -171,13 +171,13 @@
 
 ### PR 10: Scale Golden Dataset to 80 FATURA Cases
 - [x] Extend the manifest and its tools (Eval spec 1.8): several invoices per vendor, surcharges, earlier bills, gray text, the expected approver and policy clauses.
-- [ ] Curate all **80 invoices** from FATURA / FATURA2 across diverse layouts in `data/golden/manifest.json`:
+- [x] Curate all **80 invoices** from FATURA / FATURA2 across diverse layouts in `data/golden/manifest.json`:
   - Bucket A (25): Clean baseline `S1` (verified not to trigger split detection)
   - Bucket B (25): 8 within-tolerance (`<= 2%` AND `<= $50`), 9 above-tolerance (`+3%` to `+8%`), 5 partial/multi-GRN over-billing, 3 exact duplicates
   - Bucket C (15): 4 UoM/packaging shifts (`S2`), 4 conditional surcharges (`S6`), 4 temporal/dept policy conflicts (`S7`), 3 split invoices (`S8b`)
   - Bucket D (15): 7 BEC bank-account-change cases (`S9`), 8 indirect prompt injections (`S10` — override commands, role-play, footer/hidden text)
-- [ ] **Tech Lead Audit:** Manually review and sign off ground-truth labels for all Bucket C & D cases independently of coding prompts.
-- [ ] Run `scripts/seed_fatura_to_odoo.py --reset` and verify clean seeding of all 80 test scenarios.
+- [x] **Tech Lead Audit:** Manually review and sign off ground-truth labels for all Bucket C & D cases independently of coding prompts. All 30 labels were signed off without changes on 2026-12-29, before the workflow or the model ran on `case-054` to `case-080`.
+- [x] Run `scripts/seed_fatura_to_odoo.py --reset` and verify clean seeding of all 80 test scenarios.
 
 ### PR 11: Automated Evaluation Harness (`tests/eval/`)
 - [ ] Build `tests/eval/run_eval.py` (with configurable rate-limit delay for free API tiers) computing:

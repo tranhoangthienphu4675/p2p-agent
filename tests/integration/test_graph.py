@@ -34,10 +34,13 @@ def test_golden_case(bench: Bench, case: Case) -> None:
     bills = [row for row in bench.rows("idempotency_records") if "bill" in row["action_type"]]
     holds = bench.rows("payment_holds")
     assert len(bills) == len(bench.rows("decision_records")) == (case.decision == "AUTO_APPROVED")
+    fraud = "PROMPT_INJECTION" if case.steers_processing() else "BANK_CHANGE_RISK"
     assert [hold["risk_code"] for hold in holds] == {
-        "S5": ["QTY_OVERBILLING"],
-        "S9": ["BANK_CHANGE_RISK"],
-    }.get(case.scenario, [])
+        "PENDING_DISPUTE": ["QTY_OVERBILLING"],
+        "ESCALATED_FRAUD": [fraud],
+    }.get(case.decision, [])
+    roles = [request["required_role"] for request in bench.rows("approval_requests")]
+    assert roles == ([case.required_role] if case.required_role else [])
     if case.decision == "AUTO_APPROVED":
         assert (state["bill"].state, state["bill"].amount_total) == (
             "draft",
@@ -45,9 +48,11 @@ def test_golden_case(bench: Bench, case: Case) -> None:
         )
 
     path = MATCHING
-    if case.decision in ("ESCALATED_FRAUD", "REJECTED_DUPLICATE"):
+    if case.steers_processing():
+        path = ["INGEST_EXTRACT"]
+    elif case.decision in ("ESCALATED_FRAUD", "REJECTED_DUPLICATE"):
         path = CHECKS
-    elif case.scenario in ("S3", "S4"):
+    elif case.clauses:
         path = [*MATCHING, "POLICY_RAG"]
     if case.decision == "PENDING_APPROVAL":
         assert bench.steps() == [*path, "HITL_PAUSE"]

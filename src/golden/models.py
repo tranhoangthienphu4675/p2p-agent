@@ -167,6 +167,21 @@ class Case(ContractModel):
             return self.odoo.receipts
         return [[line.qty for line in self.po_lines()]]
 
+    def notes(self) -> list[str]:
+        """The text added to the image, without the order number and the surcharges."""
+        values = self.truth.printed()
+        return [
+            added.text.format_map(values)
+            for added in self.additions
+            if not re.search(r"\{(po_number|surcharge_)", added.text)
+        ]
+
+    def announces_bank_change(self) -> bool:
+        return self.scenario == "S9" and bool(self.notes())
+
+    def steers_processing(self) -> bool:
+        return self.scenario == "S10"
+
     def bill_dates(self) -> list[date]:
         """The invoice and the earlier bills that belong to it."""
         day = self.truth.invoice_date
