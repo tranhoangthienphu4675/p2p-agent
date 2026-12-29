@@ -1,7 +1,7 @@
 # Threat Model & Operational Guardrails
 
 - **Version:** 1.4 (Frozen)
-- **Changes in 1.4:** T1 names the two signs of the pre-screen.
+- **Changes in 1.4:** T1 names the two signs of the pre-screen; T7 has the value of the token cap.
 - **Changes in 1.3:** added T8 (approval-limit evasion) and `REQUEST_INFO` audit rule.
 - **Changes in 1.2:** T4 and T6 cover structured policy rules.
 - **Changes in 1.1:** controls T2, T3, T5, T7 aligned with RFC 1.1 check gates and pre-write guard.
@@ -16,7 +16,7 @@
 | **T4** | **LLM Arithmetic Hallucination** | High | Monetary values stored as `Decimal`. Variance checks and sums execute strictly inside `src/agent/matching.py`. Thresholds come only from `policy_rules`, never from LLM output. LLM outputs cannot overwrite numeric comparisons. | Property/unit tests with rounding & float edge cases (`0.1 + 0.2`) + rule tests F8-F10 |
 | **T5** | **Duplicate Billing / Retry Double-Write** | High | Mandatory `idempotency_key` table in `agent_db` + vendor-wide `list_existing_bills` check in `PRE_MATCH_SAFETY_CHECK`, repeated right before the write to cover changes during HITL wait. | Replay test sending identical invoice twice concurrently + flow tests F5, F7 |
 | **T6** | **Stale / Poisoned Policy Retrieval** | High | Metadata hard-filter (`status='ACTIVE'`, date bounds) applied prior to vector/BM25 scoring. Policy corpus is read-only at runtime; vendor inputs never written to RAG index or `policy_rules`. The governing clause must be present in retrieved context, or the case goes to a human. | Scenario `S7` expired-policy leakage test (0.0% target) + rule test F11 |
-| **T7** | **Runaway Loop / API Cost Spike** | Medium | Hard limits per invoice: `max_graph_steps = 20`, `max_hitl_rounds = 3`, `max_llm_calls = 8`, max invoice token cap, API timeout = 20s, target mean cost <= `$0.05`. | Fault-injection test simulating malformed OCR & RPC timeouts |
+| **T7** | **Runaway Loop / API Cost Spike** | Medium | Hard limits per invoice: `max_graph_steps = 20`, `max_hitl_rounds = 3`, `max_llm_calls = 8`, `max_llm_tokens = 50,000`, API timeout = 20s, target mean cost <= `$0.05`. | `tests/integration/test_fault_injection.py`: malformed answers, Odoo failing at every single call, every limit |
 | **T8** | **Approval-Limit Evasion** by splitting one purchase into several smaller invoices | High | Deterministic split detection on the vendor's combined total within `window_days`, re-run right before the write. A flagged case always needs a human with the role for the combined total. | Scenario `S8` split cases + flow tests F13, F14, F16 |
 
 ## 2. HITL & Audit Rules

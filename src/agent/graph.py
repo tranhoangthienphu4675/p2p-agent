@@ -53,11 +53,13 @@ from agent.models import MatchResult, PolicyResult, SafetyResult
 from agent.odoo_tools import OdooTools
 from agent.providers import (
     MAX_LLM_CALLS,
-    CallLimitReached,
+    MAX_LLM_TOKENS,
     Document,
     ModelCall,
     ModelError,
+    ModelLimitReached,
     ModelProvider,
+    count_tokens,
 )
 from agent.rag import PolicyEvidence, cite, find_evidence, load_rules, rewrite_with
 from mcp_odoo_server.errors import ToolFailure
@@ -178,16 +180,19 @@ _UNDECIDED: State = {
 }
 
 # Expected in daily use. Anything else is a bug or a broken setup and stops the program.
-_FAILURES = (ModelError, CallLimitReached, ToolFailure, NotBillable)
+_FAILURES = (ModelError, ModelLimitReached, ToolFailure, NotBillable)
 
 
 @dataclass(frozen=True)
 class Workflow:
-    """The steps, with what they need from outside. make_provider gets the number of calls left."""
+    """The steps, with what they need from outside.
+
+    make_provider gets the number of model calls and tokens that are left for the invoice.
+    """
 
     odoo: OdooTools
     agent_db_url: str
-    make_provider: Callable[[int], ModelProvider]
+    make_provider: Callable[[int, int], ModelProvider]
 
     def compile(self, checkpointer: BaseCheckpointSaver[Any]) -> Graph:
         builder = StateGraph(State)
@@ -464,7 +469,10 @@ class Workflow:
 
         async def run(state: State) -> State:
             steps = state.get("steps", 0) + 1
-            provider = self.make_provider(MAX_LLM_CALLS - len(state.get("calls", [])))
+            used = state.get("calls", [])
+            provider = self.make_provider(
+                MAX_LLM_CALLS - len(used), MAX_LLM_TOKENS - count_tokens(used)
+            )
             start = perf_counter()
 
             async def audit(result: Mapping[str, object]) -> None:

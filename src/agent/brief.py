@@ -133,7 +133,7 @@ def summarize(
     provider: ModelProvider, points: Sequence[str], citations: Sequence[Citation]
 ) -> str | None:
     """Null if there is no summary that can be trusted: the points are enough to decide."""
-    if len(provider.calls) >= provider.max_calls:
+    if provider.exhausted:
         return None
     data = {
         "points": list(points),

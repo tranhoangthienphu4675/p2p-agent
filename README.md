@@ -166,4 +166,5 @@ uv run --env-file .env pytest tests/integration   # needs the Docker stack
 ```
 
 `tests/integration/test_control_flow_safety.py` is the hard gate: the 18 cases F1-F18 of
-`docs/05-eval-spec.md`. It creates a test vendor with orders `PO-GATE-...` in Odoo, which stay there.
+`docs/05-eval-spec.md`. `test_fault_injection.py` lets Odoo fail at every single call. Both create two
+test vendors with orders `PO-GATE-...` in Odoo, which stay there.

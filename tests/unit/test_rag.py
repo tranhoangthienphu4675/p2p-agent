@@ -11,7 +11,7 @@ from ingest_policies import POLICIES, read_corpus
 from agent import rag
 from agent.matching import evaluate_policy, match_invoice, required_rules
 from agent.models import AnyRule, InvoiceHeader, InvoiceLine, MatchResult, Surcharge
-from agent.providers import CallLimitReached, FakeModelProvider, ModelUnavailable
+from agent.providers import FakeModelProvider, ModelLimitReached, ModelUnavailable
 from agent.rag import (
     Citation,
     PolicyClause,
@@ -221,7 +221,7 @@ def test_without_a_usable_rewrite_the_questions_stay(reply: str | ModelUnavailab
 
 
 def test_the_call_limit_is_not_hidden() -> None:
-    with pytest.raises(CallLimitReached):
+    with pytest.raises(ModelLimitReached):
         rewrite_with(FakeModelProvider([], max_calls=0))(QUESTIONS)
 
 

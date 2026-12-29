@@ -65,7 +65,9 @@ class Bench:
             workflow = Workflow(
                 self.tools(client),
                 self.db_url,
-                lambda max_calls: FakeModelProvider(remaining, max_calls=max_calls),
+                lambda max_calls, max_tokens: FakeModelProvider(
+                    remaining, max_calls=max_calls, max_tokens=max_tokens
+                ),
             )
             yield workflow.compile(checkpointer)
 
