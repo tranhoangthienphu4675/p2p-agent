@@ -156,6 +156,21 @@ uv run --env-file .env python -m mcp_odoo_server.server
 
 It needs a running stack. An MCP client normally starts it; run by hand, it waits for input.
 
+## Evaluation
+
+The latest results against the 11 release gates are in `benchmarks/eval_report.md`. To measure them
+again on the 80 golden invoices (15 to 20 minutes with a free Gemini key):
+
+```bash
+PYTHONPATH=scripts uv run --env-file .env python tests/eval/run_eval.py
+```
+
+It needs the Docker stack with the golden data and `GEMINI_API_KEY`. It creates draft bills and
+payment holds in Odoo and removes them at the end, so nothing else should write to Odoo meanwhile.
+While developing, `--stored-answers` uses the answers in `.cache/llm` and asks Gemini only for new
+ones; that report goes to `.cache/eval/`. The command ends with an error if a gate fails.
+`docs/05-eval-spec.md`, Section 2, defines every number.
+
 ## Checks
 
 ```bash

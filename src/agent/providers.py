@@ -170,7 +170,7 @@ class ModelProvider(ABC):
         return self.model
 
     def _reply(self, request: ModelRequest) -> ModelReply:
-        path = self.cache_dir / f"{self._cache_key(request)}.json" if self.cache_dir else None
+        path = self._cache_path(request)
         if path and path.exists():
             entry = _CacheEntry.model_validate_json(path.read_text(encoding="utf-8"))
             self._record(request.task, "CACHED", entry.reply, entry.latency_ms)
@@ -212,6 +212,9 @@ class ModelProvider(ABC):
                 cost_usd=self.price.cost(reply),
             )
         )
+
+    def _cache_path(self, request: ModelRequest) -> Path | None:
+        return self.cache_dir / f"{self._cache_key(request)}.json" if self.cache_dir else None
 
     def _cache_key(self, request: ModelRequest) -> str:
         """Everything that can change the answer."""

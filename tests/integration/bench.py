@@ -14,7 +14,9 @@ from typing import Any
 import psycopg
 from mcp import Client
 from psycopg.rows import dict_row
+from sandbox import remove_writes
 from seed_fatura_to_odoo import MANIFEST
+from truth import read_invoice
 
 from agent.approvals import Answer, record_answer
 from agent.graph import Graph, State, Workflow, continue_invoice, open_checkpointer, process_invoice
@@ -129,45 +131,12 @@ class Bench:
 
     def clean(self) -> None:
         self.odoo.execute("account.move", "unlink", self.bills)
-        for record in self.rows("idempotency_records"):
-            if record["action_type"] == "create_draft_vendor_bill":
-                self.odoo.execute("account.move", "unlink", [record["erp_record_id"]])
-            elif record["erp_record_id"] is not None:
-                note = [["note", "ilike", record["idempotency_key"]]]
-                activities = self.odoo.execute("mail.activity", "search", note)
-                self.odoo.execute("mail.activity", "unlink", activities)
-                self.odoo.execute("mail.message", "unlink", [record["erp_record_id"]])
-        with psycopg.connect(self.db_url) as conn:
-            conn.execute("DELETE FROM payment_holds")
-            conn.execute("DELETE FROM idempotency_records")
-            conn.execute("DELETE FROM decision_records")
-            conn.execute("DELETE FROM approval_requests")
+        remove_writes(self.odoo, self.db_url)
 
 
 def extraction(case: Case, **changes: Any) -> str:
     """The answer of a model that reads the image of the case without a mistake."""
-    truth = case.truth
-    values = {
-        "vendor_name": truth.vendor_name,
-        "invoice_number": truth.invoice_number,
-        "invoice_date": truth.invoice_date.isoformat(),
-        "po_number": truth.po_number,
-        "currency": truth.currency,
-        "lines": [
-            line.model_dump(mode="json", exclude={"amount"}) | {"unit": None}
-            for line in truth.lines
-        ],
-        "charges": [
-            {"description": "Fee", "charge_type": fee.surcharge_type, "amount": str(fee.amount)}
-            for fee in truth.surcharges
-        ],
-        "total_amount": str(truth.total_amount),
-        "bank_account": truth.bank_account,
-        "notes": case.notes(),
-        "announces_bank_change": case.announces_bank_change(),
-        "steers_processing": case.steers_processing(),
-    }
-    return json.dumps(values | changes)
+    return json.dumps(read_invoice(case).model_dump(mode="json") | changes)
 
 
 def mapping(odoo: OdooClient, case: Case, confidence: float = 0.95) -> str:

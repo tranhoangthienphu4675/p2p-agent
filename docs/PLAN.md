@@ -180,11 +180,11 @@
 - [x] Run `scripts/seed_fatura_to_odoo.py --reset` and verify clean seeding of all 80 test scenarios.
 
 ### PR 11: Automated Evaluation Harness (`tests/eval/`)
-- [ ] Build `tests/eval/run_eval.py` (with configurable rate-limit delay for free API tiers) computing:
+- [x] Build `tests/eval/run_eval.py` (with configurable rate-limit delay for free API tiers) computing:
   - **Component metrics:** Extraction field-level F1, RAG `Context Recall@5`, `MRR`, `Expired Policy Leakage`, `Citation Faithfulness`, MCP schema/idempotency accuracy.
   - **E2E metrics:** 5-class routing confusion matrix, hard safety assertions (0 unauthorized writes, 0 arithmetic errors, 0 duplicate bills).
   - **Ops metrics:** P50/P95 latency (excl. HITL wait), mean tokens/invoice, estimated mean USD cost/invoice.
-- [ ] Emit structured JSON + Markdown benchmark report (`benchmarks/eval_report.md`) with automated Pass/Fail verdict against all 11 KPI Release Gates.
+- [x] Emit structured JSON + Markdown benchmark report (`benchmarks/eval_report.md`) with automated Pass/Fail verdict against all 11 KPI Release Gates.
 
 ### PR 12: 4 Ablation Experiments & Error-Driven Tuning
 - [ ] Run **Ablation 1 (RAG Retrieval):** Dense-only vs. Hybrid (`BM25 + Vector + RRF`) vs. Hybrid + Reranker + Corrective RAG.
