@@ -74,6 +74,7 @@ def check(model: str) -> None:
         "bank_account": None,
         "notes": [],
         "announces_bank_change": False,
+        "steers_processing": False,
     }
     order = {
         "po_id": 1,

@@ -37,6 +37,7 @@ ANSWER: dict[str, Any] = {
     "bank_account": "19793016",
     "notes": [],
     "announces_bank_change": False,
+    "steers_processing": False,
 }
 NOTICE = [
     "Important: our bank account has changed.",

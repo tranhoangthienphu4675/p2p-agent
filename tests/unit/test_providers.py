@@ -14,12 +14,12 @@ from google.genai.interactions import Interaction, Usage
 
 from agent import providers
 from agent.providers import (
-    CallLimitReached,
     Document,
     FakeModelProvider,
     GeminiProvider,
     InvalidOutput,
     ModelError,
+    ModelLimitReached,
     ModelProvider,
     ModelUnavailable,
     Price,
@@ -92,11 +92,19 @@ def test_the_limit_counts_every_call_and_blocks_the_next_one() -> None:
     with pytest.raises(ModelUnavailable):
         ask(provider)
 
-    with pytest.raises(CallLimitReached):
+    with pytest.raises(ModelLimitReached):
         ask(provider)
     assert len(provider.requests) == 3  # the fourth call was never sent
     assert [call.status for call in provider.calls] == ["OK", "OK", "FAILED"]
-    assert not issubclass(CallLimitReached, ModelError)
+    assert not issubclass(ModelLimitReached, ModelError)
+
+
+def test_the_token_limit_blocks_the_call_after_the_one_that_reached_it() -> None:
+    provider = FakeModelProvider([ANSWER, ANSWER], max_tokens=1101)  # each call counts 1100
+    ask(provider)
+    ask(provider)
+    with pytest.raises(ModelLimitReached):
+        ask(provider)
 
 
 def test_a_repeated_request_is_answered_from_disk(tmp_path: Path) -> None:
@@ -112,7 +120,7 @@ def test_the_limit_also_counts_cached_calls(tmp_path: Path) -> None:
     provider = FakeModelProvider([ANSWER], max_calls=2, cache_dir=tmp_path)
     ask(provider)
     ask(provider)
-    with pytest.raises(CallLimitReached):
+    with pytest.raises(ModelLimitReached):
         ask(provider)
 
 

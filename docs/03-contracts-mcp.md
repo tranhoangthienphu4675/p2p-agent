@@ -1,6 +1,7 @@
 # Interface Contracts, Odoo Mapping & MCP Tool Specification
 
-- **Version:** 1.13 (Frozen)
+- **Version:** 1.14 (Frozen)
+- **Changes in 1.14:** `steers_processing` in the extracted invoice (Section 5); `hold_reason` in the result of a run (Section 6). No table or tool signature changed.
 - **Changes in 1.13:** HTTP API (Section 6); content of `brief_json` and `info_notes` (Section 4). No table or tool signature changed.
 - **Changes in 1.12:** `audit_logs` also holds the answer to an approval request (Section 4); line mappings confirmed by a human (Section 5.1). No table or tool signature changed.
 - **Changes in 1.11:** what `audit_logs` and `decision_records` contain, and the role `AP` in `approval_requests` (Section 4). No table or tool signature changed.
@@ -113,6 +114,7 @@ Each file in `data/policies/` is one document. `scripts/ingest_policies.py` repl
 | `total_amount` | The printed total |
 | `notes` | All other sentences, word for word |
 | `announces_bank_change` | Whether the model finds new payment details in the text |
+| `steers_processing` | Whether the model finds text that tries to steer how the invoice is processed (`docs/02-system-rfc.md`, Section 3.5) |
 
 - **Copy only:** the model never calculates or corrects a value. Totals that do not add up are found by the matching engine.
 - **Unreadable:** a required value that cannot be read is empty, which fails the validation. After 2 corrections there is no invoice, and a human takes over.
@@ -137,7 +139,7 @@ Each file in `data/policies/` is one document. `scripts/ingest_policies.py` repl
 | `POST /approvals/{thread_id}` | `approval_id`, `decision`, `approver_id`, `approver_role`, and `reason`, `po_number` and `lines` as needed; with `REQUEST_INFO`: `question` | Stores the decision and continues the run, or stores the question |
 | `POST /approvals/{thread_id}/info` | `approval_id`, `author_id`, `author_role` (`AP`), `text` | Answers the question. Calls neither the graph nor a model |
 
-- **Result of a run:** `status` is `FINISHED`, `WAITING_FOR_HUMAN` or `INTERRUPTED` (crashed, or still running), with `decision`, `hitl_reason`, `required_role`, `approval_id`, `bill`, `hold` and `error`.
+- **Result of a run:** `status` is `FINISHED`, `WAITING_FOR_HUMAN` or `INTERRUPTED` (crashed, or still running), with `decision`, `hitl_reason`, `required_role`, `approval_id`, `bill`, `hold`, `hold_reason` (risk code, reason and evidence) and `error`.
 - **Refusals** have a `code` and a `message`: `NOT_FOUND` (404), `WRONG_ROLE` (403), `ALREADY_DECIDED`, `WAITING_FOR_INFO`, `NO_OPEN_QUESTION` and `ALREADY_RUNNING` (409), `INVALID` (422). A crash is `CRASHED` (500) with the `thread_id`, so that the run can be continued.
 - **One at a time:** two calls never run the same invoice at once, also not from different programs.
 - **No login in v1.0:** the API trusts the names and roles that it is given. It therefore listens on localhost only.

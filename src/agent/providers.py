@@ -32,6 +32,7 @@ from agent.models import NonNegative
 from shared.types import ContractModel, Money
 
 MAX_LLM_CALLS = 8  # per invoice
+MAX_LLM_TOKENS = 50_000  # per invoice, input and output; a normal one needs about 2,000
 API_TIMEOUT = 20  # seconds
 RETRY_PAUSES = (1, 3)  # seconds
 
@@ -55,7 +56,7 @@ class InvalidOutput(ModelError):
         self.problems = problems
 
 
-class CallLimitReached(Exception):
+class ModelLimitReached(Exception):
     """The run must stop. Not a ModelError, so handling one of those cannot hide it."""
 
 
@@ -105,13 +106,17 @@ class ModelCall(ContractModel):
     cost_usd: Money
 
 
+def count_tokens(calls: Iterable[ModelCall]) -> int:
+    return sum(call.tokens_in + call.tokens_out for call in calls)
+
+
 class _CacheEntry(ContractModel):
     reply: ModelReply
     latency_ms: int
 
 
 class ModelProvider(ABC):
-    """Serves one invoice: calls and max_calls cover all its tasks together.
+    """Serves one invoice: calls, max_calls and max_tokens cover all its tasks together.
 
     With a cache_dir, the answer to a repeated request is read from disk. This is for development
     only. A cached call counts like the original one, with its tokens, latency and cost.
@@ -123,11 +128,13 @@ class ModelProvider(ABC):
         price: Price,
         *,
         max_calls: int = MAX_LLM_CALLS,
+        max_tokens: int = MAX_LLM_TOKENS,
         cache_dir: Path | None = None,
     ) -> None:
         self.model = model
         self.price = price
         self.max_calls = max_calls
+        self.max_tokens = max_tokens
         self.cache_dir = cache_dir
         self.calls: list[ModelCall] = []
 
@@ -144,14 +151,19 @@ class ModelProvider(ABC):
         data: Mapping[str, object] | None = None,
         document: Document | None = None,
     ) -> T:
-        if len(self.calls) >= self.max_calls:
-            raise CallLimitReached(f"{task}: all {self.max_calls} model calls are used")
+        if self.exhausted:
+            raise ModelLimitReached(f"{task}: no model calls or tokens are left for this invoice")
         request = ModelRequest(task, instructions, data, document, output.model_json_schema())
         reply = self._reply(request)
         try:
             return output.model_validate_json(reply.text)
         except ValidationError as error:
             raise InvalidOutput(task, reply.text, str(error)) from error
+
+    @property
+    def exhausted(self) -> bool:
+        """The size of an answer is known only afterwards, so the last call may exceed the limit."""
+        return len(self.calls) >= self.max_calls or count_tokens(self.calls) >= self.max_tokens
 
     def model_for(self, task: Task) -> str:
         """The name for the records and the cache."""
@@ -241,9 +253,16 @@ class GeminiProvider(ModelProvider):
         *,
         timeout: int = API_TIMEOUT,
         max_calls: int = MAX_LLM_CALLS,
+        max_tokens: int = MAX_LLM_TOKENS,
         cache_dir: Path | None = None,
     ) -> None:
-        super().__init__(model, GEMINI_PRICES[model], max_calls=max_calls, cache_dir=cache_dir)
+        super().__init__(
+            model,
+            GEMINI_PRICES[model],
+            max_calls=max_calls,
+            max_tokens=max_tokens,
+            cache_dir=cache_dir,
+        )
         self._thinking = thinking
         self._timeout = timeout
         # The library would wait as long as the server asks for, so _send repeats the call itself.
@@ -326,10 +345,13 @@ class FakeModelProvider(ModelProvider):
         replies: Iterable[str | ModelUnavailable],
         *,
         max_calls: int = MAX_LLM_CALLS,
+        max_tokens: int = MAX_LLM_TOKENS,
         cache_dir: Path | None = None,
     ) -> None:
         free = Price(tokens_in=Decimal(0), tokens_out=Decimal(0))
-        super().__init__("fake", free, max_calls=max_calls, cache_dir=cache_dir)
+        super().__init__(
+            "fake", free, max_calls=max_calls, max_tokens=max_tokens, cache_dir=cache_dir
+        )
         self.requests: list[ModelRequest] = []
         self._replies = iter(replies)
 

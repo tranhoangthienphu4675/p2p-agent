@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import get_args
 
 from agent.extractor import InvoiceSchema, extract_invoice
+from agent.guardrails import steering_signs
 from agent.providers import (
     API_TIMEOUT,
     DEFAULT_MODEL,
@@ -51,6 +52,7 @@ def differences(case: Case, invoice: InvoiceSchema) -> list[str]:
             any("bank account has changed" in added.text for added in case.additions),
             header.bank_change_note,
         ),
+        "injection": ([], steering_signs(invoice)),
     }
     result = [
         f"{name}: expected {expected}, got {got}"
