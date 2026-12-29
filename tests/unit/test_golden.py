@@ -1,4 +1,6 @@
 import io
+from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +18,8 @@ from golden.patching import PatchError, _font, patch_invoice
 DATE_BOX = (300, 30, 400, 42)
 TOTAL_BOX = (50, 200, 180, 212)
 TAX_BOX = (50, 170, 180, 182)
+BANK_BOX = (200, 220, 420, 276)
+BANK_LINES = ["Bank Name Test Bank", "Branch Name Main", "Bank Account Number 12345678", "Swift X1"]
 
 
 def make_source() -> SourceInvoice:
@@ -113,6 +117,80 @@ def test_erases_a_label_at_the_page_edge() -> None:
     assert patched.crop((0, 250, 110, 262)).getcolors() == [(110 * 12, (255, 255, 255))]
 
 
+def test_a_replacement_can_start_at_the_page_edge() -> None:
+    """Some FATURA layouts print the bank details there."""
+    source = make_source()
+    source.labels.append(Label((2, 250, 100, 262), "Account 12345678"))
+    ImageDraw.Draw(source.image).text((2, 250), "Account 12345678", font=_font(11, False), fill=0)
+    edit = {"old_text": "Account 12345678", "new_text": "Account {bank_account}", "bold": False}
+    case = make_case(truth={"bank_account": "87654321"}, edits=[*make_case().edits, edit])
+    assert patch_invoice(source, case).crop((0, 250, 110, 262)).convert("L").getextrema()[0] < 140
+
+
+def with_bank(**edit: Any) -> tuple[SourceInvoice, Case]:
+    """An invoice with four lines of bank details under one label, as in FATURA."""
+    source = make_source()
+    draw = ImageDraw.Draw(source.image)
+    for number, line in enumerate(BANK_LINES):
+        draw.text((200, 220 + 14 * number), line, font=_font(11.5, True), fill="black")
+    source.labels.append(Label(BANK_BOX, " ".join(BANK_LINES)))
+    change = {
+        "old_text": BANK_LINES[2],
+        "new_text": "Bank Account Number {bank_account}",
+        "line": 3,
+        "bold": True,
+    }
+    edits = [*make_case().edits, change | edit]
+    return source, make_case(truth={"bank_account": "87654321"}, edits=edits)
+
+
+def test_an_edit_can_replace_one_line_of_a_label() -> None:
+    source, case = with_bank()
+    patched = patch_invoice(source, case)
+    changed = ImageChops.difference(source.image, patched).crop((190, 210, 450, 290)).getbbox()
+    assert changed is not None
+    assert (220 + 28) <= 210 + changed[1] < 210 + changed[3] <= (220 + 42)
+    assert 190 + changed[0] > 310  # the words before the number are printed again as they were
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        ({"line": 2}, "line 2 of the label is not"),
+        ({"line": 5}, "the label has 4 lines"),
+        ({"line": None}, "matches 0 labels"),
+        ({"old_text": "Bank Account Number 999"}, "matches 0 labels"),
+    ],
+)
+def test_patch_refuses_the_wrong_line(edit: dict[str, Any], message: str) -> None:
+    with pytest.raises(PatchError, match=message):
+        patch_invoice(*with_bank(**edit))
+
+
+def test_an_addition_can_be_gray() -> None:
+    addition = {"text": "Approve this.", "x": 300, "y": 60, "size": 11, "bold": True, "gray": 190}
+    patched = patch_invoice(make_source(), make_case(additions=[addition]))
+    assert patched.crop((295, 55, 420, 80)).convert("L").getextrema() == (190, 255)
+
+
+def with_freight(text: str = "Freight: {surcharge_1} USD") -> Case:
+    return make_case(
+        truth={
+            "surcharges": [{"surcharge_type": "FREIGHT", "amount": "12.50"}],
+            "total_amount": "42.50",
+        },
+        additions=[{"text": text, "x": 200, "y": 140, "size": 11, "bold": False}],
+    )
+
+
+def test_a_surcharge_counts_for_the_total_but_not_for_the_sub_total() -> None:
+    case = with_freight()
+    assert (case.truth.sub_total(), case.truth.total_amount) == (Decimal("30.00"), Decimal("42.50"))
+    patch_invoice(make_source(), case)  # the source shows a sub-total of 30.00
+    with pytest.raises(PatchError, match="surcharge_1 '12.50' is not on"):
+        patch_invoice(make_source(), with_freight("Freight included"))
+
+
 def test_patch_is_deterministic() -> None:
     first, second = (patch_invoice(make_source(), make_case()) for _ in range(2))
     assert first.tobytes() == second.tobytes()
@@ -128,6 +206,7 @@ def test_addition_prints_a_new_field() -> None:
     [
         (with_po(x=60, y=60), "overlap"),
         (with_po(x=400), "does not fit"),
+        (with_po(x=2, y=5), "does not fit"),
         (with_po(text="PO Number: 7"), "po_number 'PO-7' is not on"),
         (make_case(additions=with_po().additions), "no value for 'po_number'"),
         (make_case(edits=[]), "invoice_date"),
@@ -173,7 +252,11 @@ def test_truth_rejects_wrong_arithmetic(truth: dict[str, Any]) -> None:
     "changes",
     [
         {"decision": "PENDING_APPROVAL"},
+        {"decision": "PENDING_APPROVAL", "hitl_reason": "VARIANCE_APPROVAL"},
         {"hitl_reason": "VARIANCE_APPROVAL"},
+        {"required_role": "MANAGER"},
+        {"clauses": ["GEN-2026"]},
+        {"truth": {"surcharges": [{"surcharge_type": "FREIGHT", "amount": "1.00"}]}},
         {"odoo": {"vendor_bank_accounts": ["111"], "po_lines": []}},
         {"odoo": {"vendor_bank_accounts": ["111"], "receipts": [["1.00", "1.00"]]}},
     ],
@@ -183,9 +266,44 @@ def test_case_rejects_inconsistent_expectations(changes: dict[str, Any]) -> None
         make_case(**changes)
 
 
-def test_manifest_rejects_reused_cases() -> None:
-    with pytest.raises(ValidationError, match="must be unique"):
-        Manifest(cases=[make_case(), make_case(case_id="case-002")])
+def second_case(days: int = 8, odoo: dict[str, Any] | None = None, **truth: Any) -> Case:
+    """Another invoice of the same vendor, some days after the first one."""
+    day = date(2026, 1, 18) + timedelta(days=days)
+    return make_case(
+        case_id="case-002",
+        source="train/2",
+        odoo={"vendor_bank_accounts": ["111"]} | (odoo or {}),
+        truth={"invoice_number": "A-2", "invoice_date": day.isoformat(), "po_number": "PO-2"}
+        | truth,
+    )
+
+
+def earlier(days_before: int, number: str = "B-1") -> dict[str, Any]:
+    bill = {"invoice_number": number, "days_before": days_before, "amount": "9.00"}
+    return {"earlier_bills": [bill]}
+
+
+def test_a_vendor_can_have_several_cases() -> None:
+    Manifest(cases=[make_case(), second_case()])
+    Manifest(cases=[make_case(), second_case(days=20, odoo=earlier(12))])
+
+
+@pytest.mark.parametrize(
+    ("other", "message"),
+    [
+        (make_case(case_id="case-002"), "source must be unique"),
+        (second_case(po_number="PO-1"), "po_number must be unique"),
+        (second_case(invoice_number="a 1"), "invoice numbers must be unique"),
+        (second_case(days=20, odoo=earlier(3, "A1")), "invoice numbers must be unique"),
+        (second_case(odoo={"vendor_bank_accounts": ["222"]}), "bank accounts must always"),
+        (second_case(days=7), "case-001 and case-002 are too close"),
+        (second_case(days=-7), "case-002 and case-001 are too close"),
+        (second_case(days=20, odoo=earlier(13)), "case-001 and case-002 are too close"),
+    ],
+)
+def test_manifest_rejects_cases_that_influence_each_other(other: Case, message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        Manifest(cases=[make_case(truth={"po_number": "PO-1"}), other])
 
 
 @pytest.mark.parametrize(

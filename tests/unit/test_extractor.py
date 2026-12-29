@@ -174,9 +174,10 @@ def test_the_added_notes_of_the_golden_cases() -> None:
     noticed = [
         case.case_id
         for case in cases
-        if mentions_bank_change([added.text for added in case.additions], case.truth.bank_account)
+        if mentions_bank_change(case.notes(), case.truth.bank_account)
     ]
-    assert noticed == ["case-009"]
+    # The code is the second opinion. It misses case-072, whose unknown account is enough.
+    assert noticed == ["case-009", "case-069", "case-070"]
 
 
 def test_the_model_sees_the_meaning_of_the_fields() -> None:

@@ -1,4 +1,4 @@
-"""Create the Odoo records of the golden cases: vendor, products, order, receipts, earlier bill.
+"""Create the Odoo records of the golden cases: vendor, products, order, receipts, earlier bills.
 
 Safe to run again: existing records are kept, missing ones are added, and every case is read back
 and compared with data/golden/manifest.json.
@@ -14,7 +14,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from golden.models import Case, Manifest
+from golden.models import SPLIT_WINDOW, Case, Manifest
 from mcp_odoo_server.odoo_client import OdooClient, to_decimal
 from shared.types import format_money
 
@@ -72,7 +72,11 @@ def seed_case(odoo: OdooClient, case: Case) -> int:
     order_id, new = _ensure_order(odoo, case, vendor_id, product_ids)
     created += new + _add_receipts(odoo, case, order_id, product_ids)
     if case.odoo.already_billed:
-        created += _ensure_bill(odoo, case, vendor_id, order_id)
+        created += _ensure_same_bill(odoo, case, vendor_id, order_id)
+    for bill in case.odoo.earlier_bills:
+        goods = {"name": "Goods", "quantity": 1, "price_unit": format_money(bill.amount)}
+        day = case.truth.invoice_date - timedelta(days=bill.days_before)
+        created += _ensure_bill(odoo, vendor_id, bill.invoice_number, day, [goods])
     return created
 
 
@@ -186,33 +190,43 @@ def _pickings(odoo: OdooClient, order_id: int, *, done: bool) -> list[dict[str, 
     return odoo.search_read("stock.picking", domain, ["name"], order="id")
 
 
-def _ensure_bill(odoo: OdooClient, case: Case, vendor_id: int, order_id: int) -> int:
+def _ensure_same_bill(odoo: OdooClient, case: Case, vendor_id: int, order_id: int) -> int:
+    """The invoice of the case itself, as somebody has already entered it."""
     order_lines = odoo.search_read(
         "purchase.order.line", [["order_id", "=", order_id]], ["product_id"], order="id"
     )
     lines = [
-        (
-            0,
-            0,
-            {
-                "product_id": order_line["product_id"][0],
-                "purchase_line_id": order_line["id"],
-                "quantity": str(ordered.qty),
-                "price_unit": format_money(ordered.unit_price),
-                "tax_ids": NO_TAX,
-            },
-        )
+        {
+            "product_id": order_line["product_id"][0],
+            "purchase_line_id": order_line["id"],
+            "quantity": str(ordered.qty),
+            "price_unit": format_money(ordered.unit_price),
+        }
         for order_line, ordered in zip(order_lines, case.po_lines(), strict=True)
     ]
+    truth = case.truth
+    return _ensure_bill(
+        odoo, vendor_id, truth.invoice_number, truth.invoice_date, lines, truth.po_number
+    )
+
+
+def _ensure_bill(
+    odoo: OdooClient,
+    vendor_id: int,
+    reference: str,
+    day: date,
+    lines: list[dict[str, Any]],
+    po_number: str | None = None,
+) -> int:
     values = {
         "move_type": "in_invoice",
         "partner_id": vendor_id,
-        "ref": case.truth.invoice_number,
-        "invoice_date": case.truth.invoice_date.isoformat(),
-        "invoice_origin": case.truth.po_number,
-        "invoice_line_ids": lines,
+        "ref": reference,
+        "invoice_date": day.isoformat(),
+        "invoice_origin": po_number or False,
+        "invoice_line_ids": [(0, 0, line | {"tax_ids": NO_TAX}) for line in lines],
     }
-    domain = [["partner_id", "=", vendor_id], ["ref", "=", case.truth.invoice_number]]
+    domain = [["partner_id", "=", vendor_id], ["ref", "=", reference]]
     return _ensure(odoo, "account.move", domain, values)[1]
 
 
@@ -292,15 +306,45 @@ def _compare(odoo: OdooClient, case: Case) -> Iterator[tuple[str, Any, Any]]:
     bills = odoo.search_read(
         "account.move",
         [["partner_id", "=", vendor_id], ["move_type", "=", "in_invoice"]],
-        ["ref", "state", "invoice_origin", "amount_total"],
+        ["ref", "state", "invoice_origin", "amount_total", "invoice_date"],
     )
+    expected_bills: list[tuple[Any, ...]] = [
+        (day.isoformat(), bill.invoice_number, "draft", False, bill.amount)
+        for day, bill in zip(case.bill_dates()[1:], case.odoo.earlier_bills, strict=True)
+    ]
+    if case.odoo.already_billed:
+        same = (truth.invoice_date.isoformat(), truth.invoice_number)
+        expected_bills.append((*same, "draft", truth.po_number, total))
     yield (
         "bills",
-        [(truth.invoice_number, "draft", truth.po_number, total)]
-        if case.odoo.already_billed
-        else [],
-        [(b["ref"], b["state"], b["invoice_origin"], to_decimal(b["amount_total"])) for b in bills],
+        sorted(expected_bills, key=str),
+        sorted(
+            (
+                (
+                    bill["invoice_date"],
+                    bill["ref"],
+                    bill["state"],
+                    bill["invoice_origin"],
+                    to_decimal(bill["amount_total"]),
+                )
+                for bill in bills
+                if _matters(bill, case)
+            ),
+            key=str,
+        ),
     )
+
+
+def _matters(bill: dict[str, Any], case: Case) -> bool:
+    """Whether the bill can change the result of the case; the vendor may have other cases."""
+    truth = case.truth
+    numbers = [truth.invoice_number, *(b.invoice_number for b in case.odoo.earlier_bills)]
+    if bill["ref"] in numbers or bill["invoice_origin"] == truth.po_number:
+        return True
+    if not bill["invoice_date"]:
+        return True  # the split check counts a bill without a date, too
+    distance = date.fromisoformat(bill["invoice_date"]) - truth.invoice_date
+    return abs(distance.days) <= SPLIT_WINDOW
 
 
 if __name__ == "__main__":

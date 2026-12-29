@@ -18,7 +18,7 @@ from agent.rag import embed_clauses
 from mcp_odoo_server.odoo_client import OdooClient
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def odoo() -> OdooClient:
     client = OdooClient.from_env()
     for case in CASES:

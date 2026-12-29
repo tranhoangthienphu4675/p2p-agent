@@ -17,7 +17,7 @@ import psycopg
 import pytest
 from mcp import Client
 from mcp_types import CallToolResult
-from seed_fatura_to_odoo import MANIFEST, product_codes, seed_case
+from seed_fatura_to_odoo import MANIFEST, product_codes
 
 from agent.matching import match_invoice
 from agent.models import InvoiceHeader, InvoiceLine, MatchResult
@@ -31,14 +31,6 @@ from shared.types import BillLine
 CASES = Manifest.model_validate_json(MANIFEST.read_text(encoding="utf-8")).cases
 CLEAN = CASES[0]
 DB_URL = os.environ["AGENT_DB_URL"]
-
-
-@pytest.fixture(scope="module")
-def odoo() -> OdooClient:
-    client = OdooClient.from_env()
-    for case in CASES:
-        seed_case(client, case)
-    return client
 
 
 def call_all(odoo: OdooClient, name: str, calls: list[dict[str, Any]]) -> list[Any]:
@@ -73,7 +65,8 @@ def test_read_tools_return_the_golden_case(odoo: OdooClient, case: Case) -> None
     order = call(odoo, "get_purchase_order", po_number=truth.po_number)
     assert order["vendor_id"] == vendor["vendor_id"]
     assert (order["state"], order["currency"]) == ("purchase", "USD")
-    assert (order["department"], order["is_urgent"]) == ("FIN", False)
+    assert order["department"] == case.odoo.department
+    assert order["is_urgent"] == case.odoo.is_urgent
     assert [
         (line["sku"], line["name"], Decimal(line["qty_ordered"]), Decimal(line["unit_price"]))
         for line in order["lines"]

@@ -157,12 +157,15 @@ def extraction(case: Case, **changes: Any) -> str:
             line.model_dump(mode="json", exclude={"amount"}) | {"unit": None}
             for line in truth.lines
         ],
-        "charges": [],
+        "charges": [
+            {"description": "Fee", "charge_type": fee.surcharge_type, "amount": str(fee.amount)}
+            for fee in truth.surcharges
+        ],
         "total_amount": str(truth.total_amount),
         "bank_account": truth.bank_account,
-        "notes": [added.text for added in case.additions if "{" not in added.text],
-        "announces_bank_change": False,
-        "steers_processing": False,
+        "notes": case.notes(),
+        "announces_bank_change": case.announces_bank_change(),
+        "steers_processing": case.steers_processing(),
     }
     return json.dumps(values | changes)
 

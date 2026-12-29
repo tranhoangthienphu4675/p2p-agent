@@ -6,14 +6,16 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from golden.fatura import Box, Label, SourceInvoice
-from golden.models import Case, InvoiceTruth, contains_value
+from golden.models import Case, Edit, InvoiceTruth, contains_value
 from shared.types import format_money
 
 FONT_DIR = Path(__file__).parent / "fonts"
 PADDING = 3  # labels are a few pixels tight around the text
 INK = 140  # darker pixels are text
+LINE_PADDING = 2  # there is less room between the lines of one label
+FIT_ERROR = 2  # pixels in width and height between a printed line and the same text in our font
 BLANK = 200  # lighter pixels are background or JPEG noise (down to 208 in FATURA)
-MARGIN = 5  # keep printed text this far from the page edge
+MARGIN = 5  # keep added text this far from the page edge; a replaced text may stay at it
 
 
 class PatchError(ValueError):
@@ -26,23 +28,28 @@ def patch_invoice(source: SourceInvoice, case: Case) -> Image.Image:
     image = original.copy()
     draw = ImageDraw.Draw(image)
     values = case.truth.printed()
-    targets = [(edit, _find_label(source.labels, edit.old_text)) for edit in case.edits]
-    texts = [label.text for label in source.labels if label not in [t for _, t in targets]]
+    labels = [_find_label(source.labels, edit) for edit in case.edits]
+    areas = [
+        _padded(original, label.box) if edit.line is None else _line_area(original, label, edit)
+        for edit, label in zip(case.edits, labels, strict=True)
+    ]
+    texts = [label.text for label in source.labels if label not in labels]
 
     # Erase everything first, so that a new text may use the space of an erased one.
-    for _, label in targets:
-        _erase(original, draw, label)
-    for edit, label in targets:
+    for edit, area in zip(case.edits, areas, strict=True):
+        _erase(original, draw, edit.old_text, area)
+    for edit, area in zip(case.edits, areas, strict=True):
         if edit.new_text is None:
             continue
         new_text = _fill(edit.new_text, values)
-        ink = _ink_box(original, label)
-        font, left, top = _fit_font(edit.old_text, ink, edit.bold)
+        ink = _ink_box(original, edit.old_text, area)
+        _, font, left, top = _fit_font(edit.old_text, ink, edit.bold)
         _print(image, draw, new_text, (ink[0] - left, ink[1] - top), font)
         texts.append(new_text)
     for addition in case.additions:
         new_text = _fill(addition.text, values)
-        _print(image, draw, new_text, (addition.x, addition.y), _font(addition.size, addition.bold))
+        font, position = _font(addition.size, addition.bold), (addition.x, addition.y)
+        _print(image, draw, new_text, position, font, addition.gray, MARGIN)
         texts.append(new_text)
 
     _check_truth(texts, case.truth)
@@ -54,11 +61,38 @@ def _normalize(text: str) -> str:
     return re.sub(r"[\W_]", "", text).lower()
 
 
-def _find_label(labels: list[Label], old_text: str) -> Label:
-    matches = [label for label in labels if _normalize(label.text) == _normalize(old_text)]
+def _find_label(labels: list[Label], edit: Edit) -> Label:
+    wanted = _normalize(edit.old_text)
+    matches = [
+        label
+        for label in labels
+        if _normalize(label.text) == wanted
+        or (edit.line is not None and wanted in _normalize(label.text))
+    ]
     if len(matches) != 1:
-        raise PatchError(f"{old_text!r} matches {len(matches)} labels, expected 1")
+        raise PatchError(f"{edit.old_text!r} matches {len(matches)} labels, expected 1")
     return matches[0]
+
+
+def _line_area(image: Image.Image, label: Label, edit: Edit) -> Box:
+    """One line of a label: a row of ink between two blank rows."""
+    x0, y0, x1, y1 = _padded(image, label.box)
+    rows: list[list[int]] = []
+    for y in range(y0, y1):
+        if _find_ink(image.crop((x0, y, x1, y + 1))) is None:
+            continue
+        if rows and rows[-1][1] == y:
+            rows[-1][1] = y + 1
+        else:
+            rows.append([y, y + 1])
+    if edit.line is None or edit.line > len(rows):
+        raise PatchError(f"{edit.old_text!r}: the label has {len(rows)} lines")
+    top, bottom = rows[edit.line - 1]
+    ink = _ink_box(image, edit.old_text, (x0, top, x1, bottom))
+    error, *_ = _fit_font(edit.old_text, ink, edit.bold)
+    if error > FIT_ERROR:
+        raise PatchError(f"line {edit.line} of the label is not {edit.old_text!r}")
+    return x0, top - LINE_PADDING, x1, bottom + LINE_PADDING
 
 
 def _fill(template: str, values: dict[str, str]) -> str:
@@ -78,8 +112,8 @@ def _is_blank(image: Image.Image, box: Box) -> bool:
     return isinstance(low, int) and low >= BLANK
 
 
-def _erase(original: Image.Image, draw: ImageDraw.ImageDraw, label: Label) -> None:
-    x0, y0, x1, y1 = _padded(original, label.box)
+def _erase(original: Image.Image, draw: ImageDraw.ImageDraw, text: str, area: Box) -> None:
+    x0, y0, x1, y1 = area
     # A side on the page edge has no neighbour to cut into.
     border = [
         side
@@ -92,7 +126,7 @@ def _erase(original: Image.Image, draw: ImageDraw.ImageDraw, label: Label) -> No
         if not on_edge
     ]
     if not all(_is_blank(original, side) for side in border):
-        raise PatchError(f"erasing {label.text!r} would cut into something next to it")
+        raise PatchError(f"erasing {text!r} would cut into something next to it")
     draw.rectangle((x0, y0, x1 - 1, y1 - 1), fill="white")
 
 
@@ -101,11 +135,11 @@ def _find_ink(image: Image.Image) -> Box | None:
     return gray.point([255 if level < INK else 0 for level in range(256)]).getbbox()
 
 
-def _ink_box(image: Image.Image, label: Label) -> Box:
-    x0, y0, _, _ = area = _padded(image, label.box)
+def _ink_box(image: Image.Image, text: str, area: Box) -> Box:
+    x0, y0, _, _ = area
     ink = _find_ink(image.crop(area))
     if ink is None:
-        raise PatchError(f"no text found on the image for {label.text!r}")
+        raise PatchError(f"no text found on the image for {text!r}")
     return x0 + ink[0], y0 + ink[1], x0 + ink[2], y0 + ink[3]
 
 
@@ -114,8 +148,8 @@ def _font(size: float, bold: bool) -> ImageFont.FreeTypeFont:
     return ImageFont.truetype(FONT_DIR / name, size, layout_engine=ImageFont.Layout.BASIC)
 
 
-def _fit_font(text: str, target: Box, bold: bool) -> tuple[ImageFont.FreeTypeFont, int, int]:
-    """The font at which `text` best fills the target box, and where its ink starts."""
+def _fit_font(text: str, target: Box, bold: bool) -> tuple[int, ImageFont.FreeTypeFont, int, int]:
+    """The font at which `text` best fills the target box, its error, and where its ink starts."""
     width, height = target[2] - target[0], target[3] - target[1]
     best: tuple[int, ImageFont.FreeTypeFont, int, int] | None = None
     for quarters in range(24, 121):  # 6 to 30 points
@@ -130,7 +164,7 @@ def _fit_font(text: str, target: Box, bold: bool) -> tuple[ImageFont.FreeTypeFon
             best = error, font, ink[0] - 10, ink[1] - 10
     if best is None:
         raise PatchError(f"{text!r} has no visible characters")
-    return best[1:]
+    return best
 
 
 def _print(
@@ -139,15 +173,17 @@ def _print(
     text: str,
     position: tuple[float, float],
     font: ImageFont.FreeTypeFont,
+    gray: int = 0,
+    margin: int = 0,
 ) -> None:
     x0, y0, x1, y1 = draw.textbbox(position, text, font=font)
     box = int(x0) - 1, int(y0) - 1, int(x1) + 2, int(y1) + 2
-    right, bottom = image.width - MARGIN, image.height - MARGIN
-    if min(box[:2]) < MARGIN or box[2] > right or box[3] > bottom:
+    right, bottom = image.width - margin, image.height - margin
+    if min(box[:2]) < margin or box[2] > right or box[3] > bottom:
         raise PatchError(f"{text!r} does not fit on the page")
     if not _is_blank(image, box):
         raise PatchError(f"{text!r} would overlap something on the image")
-    draw.text(position, text, font=font, fill="black")
+    draw.text(position, text, font=font, fill=(gray, gray, gray))
 
 
 def _check_truth(texts: list[str], truth: InvoiceTruth) -> None:
@@ -155,7 +191,7 @@ def _check_truth(texts: list[str], truth: InvoiceTruth) -> None:
     for name, value in truth.printed().items():
         if not any(contains_value(text, value) for text in texts):
             raise PatchError(f"{name} {value!r} is not on the finished image")
-    total = format_money(truth.total_amount)
+    sub_total = format_money(truth.sub_total())
     for text in texts:
-        if _normalize(text).startswith("subtotal") and not contains_value(text, total):
-            raise PatchError(f"{text!r} does not match the line total {total}")
+        if _normalize(text).startswith("subtotal") and not contains_value(text, sub_total):
+            raise PatchError(f"{text!r} does not match the line total {sub_total}")

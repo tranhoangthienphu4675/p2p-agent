@@ -766,6 +766,9 @@ def test_invalid_tiers(limits: list[tuple[str, str | None]]) -> None:
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.case_id)
 def test_golden_case(case: Case) -> None:
     """From the ground truth, with the rules of data/policies."""
+    if case.steers_processing():
+        assert case.decision == "ESCALATED_FRAUD"  # held before any check
+        return
     truth, pairs = case.truth, list(zip(case.truth.lines, case.po_lines(), strict=True))
     invoice = InvoiceHeader(
         invoice_ref=truth.invoice_number,
@@ -773,7 +776,7 @@ def test_golden_case(case: Case) -> None:
         currency=truth.currency,
         total_amount=truth.total_amount,
         bank_account=truth.bank_account,
-        bank_change_note=any("account has changed" in added.text for added in case.additions),
+        bank_change_note=case.announces_bank_change(),
     )
     purchase = order(
         *(str(ordered.unit_price) for _, ordered in pairs),
@@ -781,6 +784,10 @@ def test_golden_case(case: Case) -> None:
         is_urgent=case.odoo.is_urgent,
     )
     bills = [bill(invoice_ref=truth.invoice_number)] if case.odoo.already_billed else []
+    bills += [
+        bill(str(earlier.amount), invoice_ref=earlier.invoice_number, invoice_date=day.isoformat())
+        for earlier, day in zip(case.odoo.earlier_bills, case.bill_dates()[1:], strict=True)
+    ]
     profile = vendor(verified_bank_accounts=case.odoo.vendor_bank_accounts)
     safety = check_safety(invoice, profile, purchase, bills)
     if not safety.passed:
@@ -803,14 +810,21 @@ def test_golden_case(case: Case) -> None:
             for delivery in case.receipts()
         )
     )
-    matched = match_invoice(invoice, lines, [], purchase, delivered, bills, rules)
+    surcharges = [
+        Surcharge(surcharge_type=fee.surcharge_type, amount=fee.amount) for fee in truth.surcharges
+    ]
+    matched = match_invoice(invoice, lines, surcharges, purchase, delivered, bills, rules)
     if matched.decision is not None:
         assert matched.decision == case.decision
-        # Only a price inside the tolerance needs the policy to be approved.
-        assert case.scenario != "S3"
+        assert not case.clauses
         return
+    assert case.clauses  # the policy search follows
     result = evaluate((matched, purchase), rules)
-    assert (result.decision, result.hitl_reason) == (case.decision, case.hitl_reason)
+    assert (result.decision, result.hitl_reason, result.required_role) == (
+        case.decision,
+        case.hitl_reason,
+        case.required_role,
+    )
 
 
 # --- The check before the write ---
