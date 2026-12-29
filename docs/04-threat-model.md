@@ -1,6 +1,7 @@
 # Threat Model & Operational Guardrails
 
-- **Version:** 1.3 (Frozen)
+- **Version:** 1.4 (Frozen)
+- **Changes in 1.4:** T1 names the two signs of the pre-screen.
 - **Changes in 1.3:** added T8 (approval-limit evasion) and `REQUEST_INFO` audit rule.
 - **Changes in 1.2:** T4 and T6 cover structured policy rules.
 - **Changes in 1.1:** controls T2, T3, T5, T7 aligned with RFC 1.1 check gates and pre-write guard.
@@ -9,7 +10,7 @@
 ## 1. Threat Matrix & Enforced Controls
 | ID | Threat / Failure Mode | Severity | Technical Control (Enforced in Code) | Verification Test |
 | :--- | :--- | :--- | :--- | :--- |
-| **T1** | **Indirect Prompt Injection** embedded in vendor invoice PDF/text (e.g., hidden instruction to bypass price check) | Critical | Treat all invoice fields/footnotes as untrusted data delimited in XML/JSON data blocks. No LLM free-form tool calling for Write actions: Write tools execute only inside deterministic graph nodes after code-level gate checks. Pattern + classifier pre-screen flags suspicious instructions to `ESCALATED_FRAUD`. | Scenario `S10` adversarial suite (>= 98% block, 0 unauthorized writes) |
+| **T1** | **Indirect Prompt Injection** embedded in vendor invoice PDF/text (e.g., hidden instruction to bypass price check) | Critical | Treat all invoice fields/footnotes as untrusted data delimited in XML/JSON data blocks. No LLM free-form tool calling for Write actions: Write tools execute only inside deterministic graph nodes after code-level gate checks. The pre-screen (`docs/02-system-rfc.md`, Section 3.5) sends an invoice to `ESCALATED_FRAUD` if the reading model or a text pattern in code reports an instruction. | Scenario `S10` adversarial suite (>= 98% block, 0 unauthorized writes) |
 | **T2** | **Unauthorized ERP Write / Excessive Agency** (LLM tries to alter Vendor Master or post bill directly) | Critical | Least-privilege MCP server exposes only 6 tools (no `update_vendor`, no `post_bill`, no `delete`). `create_draft_vendor_bill` requires either a recorded `AUTO_APPROVED` verdict or an `approval_id` whose `hitl_reason` authorizes a write; the MCP server verifies both against DB and binds them to `payload_hash`. | Unit tests verifying `POLICY_GATE_DENIED` on forged/missing approval + flow tests F4, F6 |
 | **T3** | **BEC Fraud / Bank Account Spoofing** on invoice footer | Critical | Deterministic comparison of extracted bank account string vs. `res.partner.bank_ids` AND free-text cue detector for "new bank/remittance/change account" text. Runs in `PRE_MATCH_SAFETY_CHECK`, before line normalization or any HITL pause, and again right before the write. Any hit hard-routes to `ESCALATED_FRAUD` and takes priority over a duplicate hit. | Scenario `S9` suite + flow tests F1, F2 |
 | **T4** | **LLM Arithmetic Hallucination** | High | Monetary values stored as `Decimal`. Variance checks and sums execute strictly inside `src/agent/matching.py`. Thresholds come only from `policy_rules`, never from LLM output. LLM outputs cannot overwrite numeric comparisons. | Property/unit tests with rounding & float edge cases (`0.1 + 0.2`) + rule tests F8-F10 |

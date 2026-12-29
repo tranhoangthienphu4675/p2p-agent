@@ -195,7 +195,9 @@ def _print_run(run: Run) -> None:
     if run.bill:
         print(f"bill       {run.bill.bill_id}, {run.bill.state}, {run.bill.amount_total}")
     if run.hold:
-        print(f"hold       note {run.hold.erp_record_id} on the order")
+        note = run.hold.erp_record_id
+        print(f"hold       {run.hold_reason}")
+        print(f"           {f'note {note} on the order' if note else 'no order, so not in Odoo'}")
     if run.error:
         print(f"error      {run.error}")
     if run.approval_id:

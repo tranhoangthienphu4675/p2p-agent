@@ -1,6 +1,7 @@
 # System RFC: Architecture, Advanced RAG & Stateful Orchestration
 
-- **Version:** 1.11 (Frozen)
+- **Version:** 1.12 (Frozen)
+- **Changes in 1.12:** how the injection pre-screen works (Section 3.5).
 - **Changes in 1.11:** what the Approval Brief contains (Section 3.4); `verify_grounding` is done by code, not by a model (Section 4).
 - **Changes in 1.10:** the check before the write is a step of its own, `PRE_WRITE_GUARD`, and also covers changed prices (Section 3.2); a confirmed mapping resumes at `FETCH_ERP_CONTEXT`, risk codes for rejected requests, and how a decision reaches the graph (Section 3.1).
 - **Changes in 1.9:** an invoice in another currency than its order is a dispute (Section 3); role `AP` for requests that do not authorize a write (Section 3.1); every step writes its own audit row; one node places all payment holds (Section 3).
@@ -71,7 +72,7 @@ If either rule is missing or ambiguous, route to `POLICY_RAG`, which ends in `IN
 
 ## 3. State Graph & HITL Transitions
 Execution flows strictly as deterministic edges with bounded LLM nodes:
-1. `INGEST_EXTRACT` -> Parse invoice (untrusted text isolated) + run injection pre-screen. If high-confidence injection -> branch to `HOLD_SECURITY` (`ESCALATED_FRAUD`).
+1. `INGEST_EXTRACT` -> Parse invoice (untrusted text isolated) + run injection pre-screen (Section 3.5). On a hit -> branch to `HOLD_SECURITY` (`ESCALATED_FRAUD`).
 2. `FETCH_ERP_CONTEXT` -> Call MCP Read tools (`get_vendor_profile`, `get_purchase_order`, `list_goods_receipts`, `list_existing_bills`). A missing PO does not skip the next gate.
 3. `PRE_MATCH_SAFETY_CHECK` -> Header-level checks in pure Python (`src/agent/matching.py`), before any line normalization. Run **all** checks first, then branch on the highest-priority hit:
    1. Bank account mismatch, bank-change note detected, or invoice vendor differs from PO vendor -> `HOLD_FRAUD` (`ESCALATED_FRAUD`).
@@ -94,7 +95,7 @@ Execution flows strictly as deterministic edges with bounded LLM nodes:
    - The bill uses order units: quantity times, and price divided by, the pieces per unit. If that needs more than two decimals, the run stops without a decision.
 10. `AUDIT_FINALIZE` -> Append the final row to `audit_logs`: decision, bill or hold, error, number of steps and model calls, total cost. Runs on every path, including when a runtime limit is hit.
 
-- **Holds:** the node `PLACE_HOLD` carries out `HOLD_SECURITY`, `HOLD_FRAUD` and `HOLD_DISPUTE`. The risk code is `BANK_CHANGE_RISK` for a fraud hit, `QTY_OVERBILLING` for too many goods, and `PRICE_DISPUTE` for another currency.
+- **Holds:** the node `PLACE_HOLD` carries out `HOLD_SECURITY`, `HOLD_FRAUD` and `HOLD_DISPUTE`. The risk code is `PROMPT_INJECTION` for a hit of the pre-screen, `BANK_CHANGE_RISK` for a fraud hit, `QTY_OVERBILLING` for too many goods, and `PRICE_DISPUTE` for another currency.
 - **Audit trail:** every step appends its own row when it ends, with its result, model calls, tokens, latency and a digest of its input. So a run that crashes or waits for a human is on record too.
 - **Expected failures** (no usable model answer, a refused or failed tool call, a runtime limit) set `error` in the state and go to `AUDIT_FINALIZE`. A run with an `error` needs a human, also if it has a decision.
 
@@ -141,6 +142,12 @@ The MCP server independently enforces condition 2 and the quantity check of cond
 - **Written by code:** the question to decide, the open points with their amounts, the related bills, and the policy clauses, quoted in full. The brief is complete without a model.
 - **Written by the model** (`synthesize_brief`): a summary of two or three sentences on top, only for requests that authorize a write. It receives the open points and clauses, and no text from the invoice, so an instruction hidden in an invoice cannot reach the approver this way.
 - **Grounding check:** code drops the summary if it contains a number that is not in its input. It is also left out if the model gives no usable answer or no call is left. A missing summary never stops a request.
+
+### 3.5 Injection Pre-Screen
+Runs in `INGEST_EXTRACT`, right after the invoice is read, in `src/agent/guardrails.py`. It is an alarm, not the protection: a hidden instruction cannot approve anything, because code decides and the MCP server checks every write.
+- **Two independent signs, and either one is enough:** the model answers in the same call whether any text tries to steer the processing (`steers_processing`), and code searches all text of the invoice for typical wording. The code knows English only; the model covers other languages. Code alone is not enough either: an instruction can make the model leave the sentence out.
+- **A hit** ends in `HOLD_SECURITY` before any look into Odoo. The hold is stored in `agent_db.payment_holds` without an order, and the vendor key is the `thread_id`.
+- **A false alarm** has to be handled by accounts payable outside the workflow, because v1.0 cannot release a hold.
 
 ## 4. Runtime Limits & Pluggable LLM Layer
 - Abstract all LLM calls behind `ModelProvider` (`extract_structured`, `normalize_items`, `rewrite_query`, `synthesize_brief`) to swap providers without altering graph logic. `verify_grounding` is plain code: it compares citations and numbers with the source.

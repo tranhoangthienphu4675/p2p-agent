@@ -213,4 +213,8 @@ def test_the_command_line(
     assert "draft, 617.94" in call("approve", approval_id, *kim, "--reason", "ok")
     assert "FINISHED" in call("status", thread_id)
     assert "0 open request(s)" in call("list")
+    replies[:] = [extraction(CLEAN, steers_processing=True)]  # each command reads them anew
+    held = call("submit", str(file))
+    assert "hold       PROMPT_INJECTION: Text on the invoice" in held
+    assert "no order, so not in Odoo" in held
     assert call("status", "nothing").startswith("NOT_FOUND")

@@ -17,6 +17,7 @@ from time import perf_counter
 import psycopg
 
 from agent.extractor import extract_invoice, map_lines, mapped_lines
+from agent.guardrails import steering_signs
 from agent.matching import check_safety, evaluate_policy, match_invoice, required_rules
 from agent.providers import Document, GeminiProvider, ModelCall, ModelProvider
 from agent.rag import find_evidence, load_rules, rewrite_with
@@ -50,6 +51,8 @@ def decide(image: bytes, provider: ModelProvider, odoo: OdooClient) -> Outcome:
     """The steps of docs/02-system-rfc.md, Section 3, up to the decision. The graph is PR 8."""
     invoice = extract_invoice(provider, Document(image, "image/jpeg"))
     header = invoice.header()
+    if signs := steering_signs(invoice):
+        return Outcome("ESCALATED_FRAUD", why="; ".join(signs))
 
     vendor, order = _find_vendor(odoo, invoice.vendor_name), _find_order(odoo, invoice.po_number)
     bills = list_existing_bills(odoo, vendor.vendor_id).bills if vendor else []

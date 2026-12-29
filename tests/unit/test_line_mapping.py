@@ -34,6 +34,7 @@ def invoice(*lines: dict[str, Any], notes: tuple[str, ...] = ()) -> InvoiceSchem
         bank_account=None,
         notes=list(notes),
         announces_bank_change=False,
+        steers_processing=False,
     )
 
 

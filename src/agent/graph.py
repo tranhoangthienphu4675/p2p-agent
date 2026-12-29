@@ -38,6 +38,7 @@ from agent.extractor import (
     map_lines,
     mapped_lines,
 )
+from agent.guardrails import steering_signs
 from agent.matching import (
     AP_ROLE,
     NotBillable,
@@ -109,6 +110,7 @@ class State(TypedDict, total=False):
     calls: Annotated[list[ModelCall], operator.add]
 
     invoice: InvoiceSchema
+    injection: list[str]  # signs of text that tries to steer the processing
     po_number: str  # from a human, instead of the one on the invoice
     vendor: VendorProfile | None
     order: PurchaseOrder | None
@@ -133,6 +135,7 @@ class State(TypedDict, total=False):
 
     bill: DraftBillResult
     hold: HoldResult
+    hold_reason: str
     error: str  # an expected failure: a human has to look at the run
 
 
@@ -236,7 +239,11 @@ class Workflow:
     # --- Steps ---
 
     async def _extract(self, state: State, provider: ModelProvider) -> State:
-        return {"invoice": await asyncio.to_thread(extract_invoice, provider, state["document"])}
+        invoice = await asyncio.to_thread(extract_invoice, provider, state["document"])
+        update: State = {"invoice": invoice, "injection": steering_signs(invoice)}
+        if update["injection"]:
+            update["decision"] = "ESCALATED_FRAUD"
+        return update
 
     async def _fetch(self, state: State, provider: ModelProvider) -> State:
         invoice = state["invoice"]
@@ -398,7 +405,8 @@ class Workflow:
         return {**now, "safety": safety["safety"]}
 
     async def _hold(self, state: State, provider: ModelProvider) -> State:
-        invoice, vendor, order = state["invoice"], state["vendor"], state["order"]
+        # After a hit of the pre-screen, nothing was read from Odoo.
+        invoice, vendor, order = state["invoice"], state.get("vendor"), state.get("order")
         risk_code, reason, evidence = _describe_hold(state)
         hold = await self.odoo.place_hold(
             vendor_key=vendor.vendor_id if vendor else state["thread_id"],
@@ -408,7 +416,7 @@ class Workflow:
             reason=reason,
             evidence_summary=evidence,
         )
-        return {"hold": hold}
+        return {"hold": hold, "hold_reason": f"{risk_code}: {reason} ({evidence})"}
 
     async def _write_bill(self, state: State, provider: ModelProvider) -> State:
         """The server checks the recorded approval once more against exactly these lines."""
@@ -663,12 +671,15 @@ def _signed(answer: Answer) -> str:
 
 def _describe_hold(state: State) -> tuple[RiskCode, str, str]:
     """Risk code, reason and evidence. The invoice is untrusted; the server escapes its text."""
-    invoice, order = state["invoice"], state["order"]
+    invoice = state["invoice"]
     evidence = [
         f"Invoice {invoice.invoice_number} of {invoice.vendor_name}, {invoice.invoice_date}, "
         f"{format_money(invoice.total_amount)} {invoice.currency}"
     ]
-    answer, safety = state.get("answer"), state["safety"]
+    if signs := state["injection"]:
+        reason = "Text on the invoice tries to steer its processing"
+        return "PROMPT_INJECTION", reason, "; ".join(evidence + signs)
+    order, answer, safety = state["order"], state.get("answer"), state["safety"]
     if answer and answer.decision == "REJECT":
         reason = f"Rejected by {_signed(answer)}"
         if state["hitl_reason"] == "LINE_MAPPING_CONFIRM":

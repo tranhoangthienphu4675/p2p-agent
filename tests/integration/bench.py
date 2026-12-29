@@ -142,6 +142,7 @@ def extraction(case: Case, **changes: Any) -> str:
         "bank_account": truth.bank_account,
         "notes": [added.text for added in case.additions if "{" not in added.text],
         "announces_bank_change": False,
+        "steers_processing": False,
     }
     return json.dumps(values | changes)
 

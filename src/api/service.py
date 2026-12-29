@@ -52,6 +52,7 @@ class Run(ContractModel):
     approval_id: str | None  # of the request that waits for an answer
     bill: DraftBillResult | None
     hold: HoldResult | None
+    hold_reason: str | None
     error: str | None
 
 
@@ -110,6 +111,7 @@ class Service:
             approval_id=state["approval_id"] if waiting else None,
             bill=state.get("bill"),
             hold=state.get("hold"),
+            hold_reason=state.get("hold_reason"),
             error=state.get("error"),
         )
 
