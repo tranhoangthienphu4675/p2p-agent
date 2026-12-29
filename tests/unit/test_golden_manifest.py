@@ -4,8 +4,10 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from ingest_policies import POLICIES, read_corpus
 
-from golden.models import Case, Manifest
+from agent.models import SplitRule
+from golden.models import SPLIT_WINDOW, Case, Manifest
 
 ROOT = Path(__file__).parents[2] / "data/golden"
 CASES = Manifest.model_validate_json((ROOT / "manifest.json").read_text(encoding="utf-8")).cases
@@ -47,10 +49,27 @@ def test_case_leads_to_its_decision(case: Case) -> None:
     assert same_amounts == (case.scenario not in ("S3", "S4"))
 
 
-def test_cases_do_not_interfere() -> None:
-    """Separate vendors and orders: no case can look like a split or duplicate of another one."""
-    assert len({case.truth.vendor_name for case in CASES}) == len(CASES)
-    assert len({case.truth.po_number for case in CASES}) == len(CASES)
+def test_expected_clauses_are_in_force() -> None:
+    """Never a clause of an old policy or of another department."""
+    documents = {
+        f"{clause.document.doc_id} {clause.clause_id}": clause.document
+        for clause in read_corpus(POLICIES)
+    }
+    for case in CASES:
+        for name in case.clauses:
+            document = documents[name]
+            assert document.status == "ACTIVE"
+            assert document.effective_from <= case.truth.invoice_date <= document.effective_to
+            assert document.department in ("ALL", case.odoo.department)
+
+
+def test_cases_of_a_vendor_are_outside_the_split_window() -> None:
+    windows = {
+        clause.rule.params.window_days
+        for clause in read_corpus(POLICIES)
+        if isinstance(clause.rule, SplitRule)
+    }
+    assert windows == {SPLIT_WINDOW}
 
 
 def test_every_case_has_an_image() -> None:

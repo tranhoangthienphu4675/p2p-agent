@@ -107,6 +107,7 @@
       "source": "train/2516",
       "scenario": "S3",
       "decision": "AUTO_APPROVED",
+      "clauses": ["GEN-2026 3.1"],
       "truth": {
         "vendor_name": "White and Sons",
         "invoice_number": "2Y1M6d-241",
@@ -147,6 +148,8 @@
       "scenario": "S4",
       "decision": "PENDING_APPROVAL",
       "hitl_reason": "VARIANCE_APPROVAL",
+      "required_role": "MANAGER",
+      "clauses": ["GEN-2026 3.1", "GEN-2026 4.1"],
       "truth": {
         "vendor_name": "Duran, Morgan and Lopez",
         "invoice_number": "INV62700689",

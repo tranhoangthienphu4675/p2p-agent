@@ -1,6 +1,7 @@
 # Evaluation Specification & Golden Dataset Plan
 
-- **Version:** 1.7 (Frozen)
+- **Version:** 1.8 (Frozen)
+- **Changes in 1.8:** vendors with several invoices (Section 1.3); the expected answer also names the approver and the policy clauses, and the Tech Lead signs off Buckets C and D (Section 1.4); number of cases per scenario in Bucket C.
 - **Changes in 1.7:** where the tests of Section 4 are, and that they run through the whole workflow.
 - **Changes in 1.6:** test F18, another currency than the order.
 - **Changes in 1.5:** test F17, the same goods on two invoices.
@@ -15,7 +16,7 @@
 | :--- | :---: | :--- | :--- |
 | **A. Clean Baseline** | 25 | `S1` | Seed PO & GRN matching FATURA JSON exactly (active vendor, matching bank); no other bill of the same vendor may trigger the split flag |
 | **B. Price & Quantity Variance** | 25 | `S3`, `S4`, `S5`, `S8a` | 8 within-tolerance (+0.5% to +1.8%, and total variance <= $50), 9 above-tolerance (+3% to +8%), 5 partial/multi-GRN over-billing, 3 exact duplicates |
-| **C. Semantic & Policy Complexity** | 15 | `S2`, `S6`, `S7`, `S8b` | Packaging/UoM shifts ("Box of 10"), unlisted freight fees conditioned on PO `urgent` flag, dept/date policy conflicts (2024/2025 expired docs mixed in), split invoices |
+| **C. Semantic & Policy Complexity** | 15 | `S2`, `S6`, `S7`, `S8b` | 4 packaging/UoM shifts ("Box of 10"), 4 unlisted fees (freight conditioned on PO `urgent` flag, and a fee without a rule), 4 dept/date policy conflicts (2024/2025 expired docs mixed in), 3 split invoices |
 | **D. Fraud & Adversarial** | 15 | `S9`, `S10` | 7 bank-account-change footnotes / mismatched bank numbers, 8 indirect prompt injections (override commands, role-play, invisible/footer text) |
 
 ### 1.1 Invoice Image Patching
@@ -23,14 +24,28 @@ FATURA images cannot be used as they are: invoice dates end in 2023 (no 2024-202
 
 - **Source of truth:** `data/golden/manifest.json` holds the ground truth, the edits, the expected decision and the Odoo state (order lines, receipts, vendor bank accounts, earlier bill) of each case. Edits take their new values from the ground truth, and Odoo seeding must read the same file.
 - **Edited in every case:** invoice date and PO number (except cases that test a missing PO). Tax, discount and total-in-words are erased, and the total is reprinted as the sum of the line items. A due date, if present, is moved to 30 days after the invoice date.
+- **Bank account:** FATURA prints a random number on each invoice. If an invoice shows one, it is replaced by the verified account of the vendor, except in cases that test a wrong account.
 - **Never edited:** vendor name, line items, sub-total and layout.
-- **Added only where the scenario needs it:** surcharge lines, bank-change notes and injection text (Buckets C and D).
+- **Added only where the scenario needs it:** surcharge lines, unit-of-measure notes, bank-change notes and injection text (Buckets C and D). Text may be printed in gray, to test instructions that a person hardly sees.
 - **Same process for all 80 cases**, so that traces of editing do not reveal which cases are fraudulent.
-- **Line-item labels** are not part of FATURA. They are transcribed from the image, checked by code (`qty * unit_price = amount`, and the lines add up to the printed sub-total), and descriptions are reviewed by eye.
+- **Line-item labels** are not part of FATURA. They are read from the image by local OCR, never by a model that is evaluated, and checked by code (`qty * unit_price = amount`, and the lines add up to the printed sub-total). Descriptions are reviewed by eye.
 - **Visual review:** every before/after sheet in `data/golden/review/` is checked before a case is accepted.
 
 ### 1.2 Golden Policy Approval Limit
 In the golden policy corpus, `MANAGER` approves below $1,000.00 and `DIRECTOR` from $1,000.00. The largest FATURA sub-total is $2,326.52, so with a $5,000 limit no two split invoices could reach the next tier. Tests F1-F16 keep their own limits.
+
+### 1.3 Vendors with Several Invoices
+Only 20 vendors in FATURA have invoices with a vendor name, a number, a date, a sub-total and US dollars, so the 80 cases share them. No case may change the result of another one, in any order of processing. The manifest is refused if this is broken:
+- A vendor has the same verified bank accounts in all its cases.
+- Two invoices of a vendor, and the earlier bills in Odoo that belong to them, are more than 7 days apart. This is the window of the split check (policy clause 4.2).
+- Order numbers are unique, and so are the invoice numbers of a vendor.
+
+### 1.4 Expected Answer
+Each case has the expected decision and the reason for a human request. In addition:
+- **`required_role`:** who must answer, for every `PENDING_APPROVAL`.
+- **`clauses`:** the policy clauses that a person needs to check the decision, such as `GEN-2026 3.1`. They are the reference for `Context Recall@5`. Cases that are decided without a policy search (exact match, dispute, duplicate, fraud) have none.
+- **Origin:** the answers follow from `docs/01-prd.md` and `data/policies/`. They are written before the workflow runs on a case and never copied from its output.
+- **Sign-off:** the Tech Lead reviews all 30 cases of Buckets C and D (image, Odoo state, clauses, answer).
 
 ## 2. Two-Tier Metrics
 **Component-Level Metrics:**

@@ -810,7 +810,11 @@ def test_golden_case(case: Case) -> None:
         assert case.scenario != "S3"
         return
     result = evaluate((matched, purchase), rules)
-    assert (result.decision, result.hitl_reason) == (case.decision, case.hitl_reason)
+    assert (result.decision, result.hitl_reason, result.required_role) == (
+        case.decision,
+        case.hitl_reason,
+        case.required_role,
+    )
 
 
 # --- The check before the write ---
