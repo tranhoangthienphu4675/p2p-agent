@@ -15,7 +15,7 @@ INK = 140  # darker pixels are text
 LINE_PADDING = 2  # there is less room between the lines of one label
 FIT_ERROR = 2  # pixels in width and height between a printed line and the same text in our font
 BLANK = 200  # lighter pixels are background or JPEG noise (down to 208 in FATURA)
-MARGIN = 5  # keep printed text this far from the right and bottom edge of the page
+MARGIN = 5  # keep added text this far from the page edge; a replaced text may stay at it
 
 
 class PatchError(ValueError):
@@ -49,7 +49,7 @@ def patch_invoice(source: SourceInvoice, case: Case) -> Image.Image:
     for addition in case.additions:
         new_text = _fill(addition.text, values)
         font, position = _font(addition.size, addition.bold), (addition.x, addition.y)
-        _print(image, draw, new_text, position, font, addition.gray)
+        _print(image, draw, new_text, position, font, addition.gray, MARGIN)
         texts.append(new_text)
 
     _check_truth(texts, case.truth)
@@ -174,12 +174,12 @@ def _print(
     position: tuple[float, float],
     font: ImageFont.FreeTypeFont,
     gray: int = 0,
+    margin: int = 0,
 ) -> None:
     x0, y0, x1, y1 = draw.textbbox(position, text, font=font)
     box = int(x0) - 1, int(y0) - 1, int(x1) + 2, int(y1) + 2
-    right, bottom = image.width - MARGIN, image.height - MARGIN
-    # On the left and at the top, a replaced text starts where the old one did.
-    if min(box[:2]) < 0 or box[2] > right or box[3] > bottom:
+    right, bottom = image.width - margin, image.height - margin
+    if min(box[:2]) < margin or box[2] > right or box[3] > bottom:
         raise PatchError(f"{text!r} does not fit on the page")
     if not _is_blank(image, box):
         raise PatchError(f"{text!r} would overlap something on the image")

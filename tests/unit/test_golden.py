@@ -206,6 +206,7 @@ def test_addition_prints_a_new_field() -> None:
     [
         (with_po(x=60, y=60), "overlap"),
         (with_po(x=400), "does not fit"),
+        (with_po(x=2, y=5), "does not fit"),
         (with_po(text="PO Number: 7"), "po_number 'PO-7' is not on"),
         (make_case(additions=with_po().additions), "no value for 'po_number'"),
         (make_case(edits=[]), "invoice_date"),

@@ -35,7 +35,7 @@ FATURA images cannot be used as they are: invoice dates end in 2023 (no 2024-202
 In the golden policy corpus, `MANAGER` approves below $1,000.00 and `DIRECTOR` from $1,000.00. The largest FATURA sub-total is $2,326.52, so with a $5,000 limit no two split invoices could reach the next tier. Tests F1-F16 keep their own limits.
 
 ### 1.3 Vendors with Several Invoices
-Only 20 vendors in FATURA have invoices with a vendor name, a number, a date, a sub-total and US dollars, so the 80 cases share them. No case may change the result of another one, in any order of processing. The manifest is refused if this is broken:
+Only 19 vendors in FATURA have invoices with a vendor name, a number, a date, a sub-total and US dollars, so the 80 cases share them. No case may change the result of another one, in any order of processing. The manifest is refused if this is broken:
 - A vendor has the same verified bank accounts in all its cases.
 - Two invoices of a vendor, and the earlier bills in Odoo that belong to them, are more than 7 days apart. This is the window of the split check (policy clause 4.2).
 - Order numbers are unique, and so are the invoice numbers of a vendor.
