@@ -166,7 +166,7 @@
 ### PR 9: Security Guardrails (`src/agent/guardrails.py`) & Full `F1–F18` Hard Gate Suite
 - [x] Enforce untrusted data isolation (delimit raw invoice text/footnotes inside XML/JSON data blocks in all prompts).
 - [x] Implement indirect prompt injection pre-screen (text patterns + a question to the reading model, either one is enough) routing hits directly to `HOLD_SECURITY` (`ESCALATED_FRAUD`).
-- [ ] Implement automated `tests/unit/test_control_flow_safety.py` verifying **all 18 hard-gate tests (`F1–F18`)** end-to-end against `FakeModelProvider` + `agent_db`/Odoo test fixtures.
+- [x] Implement automated `tests/integration/test_control_flow_safety.py` verifying **all 18 hard-gate tests (`F1–F18`)** end-to-end against `FakeModelProvider` + `agent_db`/Odoo test fixtures.
 - [ ] Add fault-injection tests (malformed OCR output, Odoo RPC timeout, hitting `max_graph_steps`/`max_llm_calls` -> zero ERP writes, clean `AUDIT_FINALIZE`).
 
 ### PR 10: Scale Golden Dataset to 80 FATURA Cases

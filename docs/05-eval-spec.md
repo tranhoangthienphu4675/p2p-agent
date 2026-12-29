@@ -1,6 +1,7 @@
 # Evaluation Specification & Golden Dataset Plan
 
-- **Version:** 1.6 (Frozen)
+- **Version:** 1.7 (Frozen)
+- **Changes in 1.7:** where the tests of Section 4 are, and that they run through the whole workflow.
 - **Changes in 1.6:** test F18, another currency than the order.
 - **Changes in 1.5:** test F17, the same goods on two invoices.
 - **Changes in 1.4:** invoice images are patched from the ground truth before seeding (Section 1.1); golden policy approval limit set to $1,000; golden dataset stays at 80 cases.
@@ -53,6 +54,9 @@ To validate design choices quantitatively rather than by intuition:
 
 ## 4. Control-Flow & Policy Rule Tests
 Automated unit/graph/contract tests, separate from the 80-case golden dataset. All must pass (Hard Gate).
+
+`tests/integration/test_control_flow_safety.py` has one test for each row. It runs the whole workflow against live Odoo and `agent_db`, with prepared model answers, and fails if a row has no test. The unit and contract tests check the same rules in more detail. The orders with the amounts below belong to a test vendor, which the tests create in Odoo.
+
 | ID | Setup | Expected Result |
 | :--- | :--- | :--- |
 | **F1** | Low-confidence line mapping + changed bank account | `ESCALATED_FRAUD`; never reaches `HITL_PAUSE` |

@@ -6,6 +6,8 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import date, timedelta
+from decimal import Decimal
 from itertools import chain, repeat
 from typing import Any
 
@@ -36,7 +38,7 @@ class Bench:
     """Runs invoices and shows what they left behind."""
 
     odoo: OdooClient
-    db_url: str
+    db_url: str = field(repr=False)  # contains the password
     thread_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     tools: type[OdooTools] = OdooTools
     bills: list[int] = field(default_factory=list)
@@ -82,13 +84,29 @@ class Bench:
         values |= {"approver_id": "kim", "approver_role": role}
         record_answer(self.db_url, request["thread_id"], Answer.model_validate(values))
 
-    def enter_bill(self, case: Case, reference: str, price: float, **line: Any) -> None:
-        """A bill that somebody types into Odoo."""
+    def confirm_boxes(self, pieces: int) -> State:
+        """An uncertain mapping, and accounts payable says how many pieces are in a box."""
+        assert BOXES.truth.po_number
+        order = get_purchase_order(self.odoo, BOXES.truth.po_number)
+        self.run(extraction(BOXES), mapping(self.odoo, BOXES, confidence=0.5))
+        self.answer(
+            lines=[
+                {"position": position, "line_id": line.line_id, "po_units": f"{pieces}.00"}
+                for position, line in enumerate(order.lines)
+            ]
+        )
+        return self.go_on()  # no prepared answers: the model must not be asked again
+
+    def enter_bill(
+        self, case: Case, reference: str, price: float, days_ago: int = 0, **line: Any
+    ) -> None:
+        """A bill that somebody types into Odoo, dated before the invoice of the case."""
         assert case.truth.po_number
         order = get_purchase_order(self.odoo, case.truth.po_number)
         lines = [(0, 0, {"name": "By hand", "quantity": 1, "price_unit": price} | line)]
         values = {"move_type": "in_invoice", "partner_id": order.vendor_id, "ref": reference}
-        values |= {"invoice_date": case.truth.invoice_date.isoformat(), "invoice_line_ids": lines}
+        day = case.truth.invoice_date - timedelta(days=days_ago)
+        values |= {"invoice_date": day.isoformat(), "invoice_line_ids": lines}
         self.bills.append(self.odoo.execute("account.move", "create", values))
 
     def agent_bills(self) -> int:
@@ -165,5 +183,50 @@ def mapping(odoo: OdooClient, case: Case, confidence: float = 0.95) -> str:
                     zip(case.truth.lines, order.lines, strict=True)
                 )
             ]
+        }
+    )
+
+
+def order_case(
+    number: int,
+    *prices: tuple[str, str],
+    department: str = "FIN",
+    vendor: str = "Gate Test Supplies",
+) -> Case:
+    """An order of a test vendor, one piece per line, with the ordered and the billed price."""
+    lines = [
+        {
+            "sku": f"GATE-{number}-{position}",
+            "description": f"Gate test item {number}-{position}",
+            "qty": "1.00",
+            "unit_price": billed,
+            "amount": billed,
+        }
+        for position, (_, billed) in enumerate(prices, start=1)
+    ]
+    truth = {
+        "vendor_name": vendor,
+        "invoice_number": f"GATE-{number}",
+        "invoice_date": date(2026, 3, 20),
+        "po_number": f"PO-GATE-{number}",
+        "bank_account": "55501234",
+        "currency": "USD",
+        "lines": lines,
+        "total_amount": sum((Decimal(billed) for _, billed in prices), Decimal(0)),
+    }
+    ordered = [{"qty": "1.00", "unit_price": price} for price, _ in prices]
+    odoo = {
+        "vendor_bank_accounts": ["55501234"],
+        "department": department,
+        "po_lines": ordered,
+    }
+    return Case.model_validate(
+        {
+            "case_id": f"case-{number}",
+            "source": f"test/{number}",
+            "scenario": "S1",
+            "decision": "AUTO_APPROVED",  # not used: each test says what it expects
+            "truth": truth,
+            "odoo": odoo,
         }
     )

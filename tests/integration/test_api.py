@@ -57,9 +57,7 @@ def test_a_clean_invoice(api: TestClient, replies: list[str]) -> None:
     assert api.get("/approvals").json() == []
 
 
-def test_f15_question_answer_and_approval(
-    api: TestClient, replies: list[str], bench: Bench
-) -> None:
+def test_question_answer_and_approval(api: TestClient, replies: list[str], bench: Bench) -> None:
     run = submit(api, replies, extraction(VARIANCE))
     assert (run["status"], run["bill"]) == ("WAITING_FOR_HUMAN", None)
     (request,) = api.get("/approvals").json()
