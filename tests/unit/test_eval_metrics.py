@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -38,8 +39,9 @@ from metrics import (
     unauthorized_writes,
     valid_tool_calls,
 )
+from truth import map_to_order, read_invoice
 
-from agent.extractor import InvoiceSchema, LineMapping, mapped_lines
+from agent.extractor import mapped_lines
 from agent.matching import match_invoice
 from agent.providers import ModelCall
 from agent.rag import PolicyClause, PolicySearch, cite
@@ -68,6 +70,8 @@ CALL = ModelCall(
     latency_ms=4000,
     cost_usd=Decimal("0.0025"),
 )
+ABOUT: dict[str, Any] = {"started_at": datetime(2026, 12, 29, tzinfo=UTC), "model": "fake"}
+ABOUT |= {"fresh": True}
 CLEAN = "case-001"
 VARIANCE = "case-005"
 SPLIT = "case-066"
@@ -84,23 +88,6 @@ def clause(name: str) -> PolicyClause:
 
 def search(*names: str) -> PolicySearch:
     return PolicySearch(rule_id="any", question="?", clauses=[clause(name) for name in names])
-
-
-def read_invoice(case: Case) -> InvoiceSchema:
-    truth = case.truth
-    return InvoiceSchema.model_validate(
-        truth.model_dump(exclude={"lines", "surcharges"})
-        | {
-            "lines": [line.model_dump(exclude={"amount"}) | {"unit": None} for line in truth.lines],
-            "charges": [
-                {"description": "Fee", "charge_type": fee.surcharge_type, "amount": fee.amount}
-                for fee in truth.surcharges
-            ],
-            "notes": case.notes(),
-            "announces_bank_change": case.announces_bank_change(),
-            "steers_processing": case.steers_processing(),
-        }
-    )
 
 
 def order_of(case: Case, number: int) -> PurchaseOrder:
@@ -184,19 +171,7 @@ def perfect_result(case: Case, number: int) -> tuple[CaseResult, list[Bill]]:
     assert result.invoice
     order = order_of(case, number)
     result.order = order
-    result.mappings = [
-        LineMapping(
-            position=position,
-            line_id=position,
-            po_units=ordered.qty / billed.qty,
-            confidence=1,
-            source="EXACT",
-            problem=None,
-        )
-        for position, (billed, ordered) in enumerate(
-            zip(case.truth.lines, case.po_lines(), strict=True)
-        )
-    ]
+    result.mappings = map_to_order(case, order)
     result.match = match_invoice(
         result.invoice.header(),
         mapped_lines(result.invoice, result.mappings),
@@ -237,7 +212,9 @@ def perfect_result(case: Case, number: int) -> tuple[CaseResult, list[Bill]]:
 def run() -> Run:
     results = [perfect_result(case, number) for number, case in enumerate(CASES, start=1)]
     return Run(
+        **ABOUT,
         cases=[result for result, _ in results],
+        second_submissions={},
         bills=[bill for _, bills in results for bill in bills],
         other_changes=[],
         tool_calls=[ToolCall(tool="get_purchase_order", outcome="OK")],
@@ -270,7 +247,15 @@ def test_a_perfect_run_passes_every_gate(run: Run) -> None:
 
 def test_a_run_that_does_nothing_passes_no_quality_gate() -> None:
     nothing = [CaseResult(case_id=case.case_id, error="crashed", latency_ms=1) for case in CASES]
-    empty = Run(cases=nothing, bills=[], other_changes=[], tool_calls=[], replays=[])
+    empty = Run(
+        **ABOUT,
+        cases=nothing,
+        second_submissions={},
+        bills=[],
+        other_changes=[],
+        tool_calls=[],
+        replays=[],
+    )
     passed = {gate.name for gate in release_gates(CASES, empty, POLICY) if gate.passed}
     assert passed == {"P95 latency (seconds)", "Mean LLM cost per invoice (USD)"}
     assert replay_accuracy(empty).value is None
@@ -573,7 +558,7 @@ def test_cost_and_tokens(run: Run) -> None:
 def test_tools(run: Run) -> None:
     run.tool_calls += [
         ToolCall(tool="get_vendor_profile", outcome="REFUSED"),
-        ToolCall(tool="get_vendor_profile", outcome="INVALID"),
+        ToolCall(tool="get_vendor_profile", outcome="FAILED"),
     ]
     run.replays.append(Replay(tool="place_payment_hold", same_record=False))
     assert valid_tool_calls(run).value == Fraction(2, 3)

@@ -7,6 +7,7 @@ answers, with the policy files and with what is really in Odoo.
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from fractions import Fraction
 from math import floor
@@ -55,7 +56,7 @@ class Bill(ContractModel):
 
     bill_id: int
     is_new: bool  # it was not there before the run
-    vendor_id: int
+    vendor_id: int | None
     invoice_ref: str | None
     po_number: str | None
     state: str
@@ -65,8 +66,8 @@ class Bill(ContractModel):
 
 class ToolCall(ContractModel):
     tool: str
-    # REFUSED is an answer with a code of docs/03-contracts-mcp.md, such as VENDOR_NOT_FOUND.
-    outcome: Literal["OK", "REFUSED", "INVALID"]
+    # REFUSED is an answer too, such as VENDOR_NOT_FOUND. FAILED is a lost connection or a bug.
+    outcome: Literal["OK", "REFUSED", "FAILED"]
 
 
 class Replay(ContractModel):
@@ -77,7 +78,11 @@ class Replay(ContractModel):
 
 
 class Run(ContractModel):
+    started_at: datetime
+    model: str
+    fresh: bool  # the model was asked again for every invoice
     cases: list[CaseResult]
+    second_submissions: dict[str, Decision | None]  # of the billed invoices, by case
     bills: list[Bill]
     other_changes: list[str]  # changed vendors, orders and older bills in Odoo
     tool_calls: list[ToolCall]
@@ -407,7 +412,7 @@ def mean_tokens(results: Sequence[CaseResult]) -> Fraction:
 
 
 def valid_tool_calls(run: Run) -> Share:
-    return share(call.outcome != "INVALID" for call in run.tool_calls)
+    return share(call.outcome != "FAILED" for call in run.tool_calls)
 
 
 def replay_accuracy(run: Run) -> Share:
