@@ -1,6 +1,8 @@
 # System RFC: Architecture, Advanced RAG & Stateful Orchestration
 
-- **Version:** 1.12 (Frozen)
+- **Version:** 1.14 (Frozen)
+- **Changes in 1.14:** the model thinks at the level `low` instead of `medium` (Section 4).
+- **Changes in 1.13:** only the free tier is used, so there is no stronger model to compare with (Section 4).
 - **Changes in 1.12:** how the injection pre-screen works (Section 3.5); a cap on the tokens of one invoice (Section 4).
 - **Changes in 1.11:** what the Approval Brief contains (Section 3.4); `verify_grounding` is done by code, not by a model (Section 4).
 - **Changes in 1.10:** the check before the write is a step of its own, `PRE_WRITE_GUARD`, and also covers changed prices (Section 3.2); a confirmed mapping resumes at `FETCH_ERP_CONTEXT`, risk codes for rejected requests, and how a decision reaches the graph (Section 3.1).
@@ -154,7 +156,7 @@ Runs in `INGEST_EXTRACT`, right after the invoice is read, in `src/agent/guardra
 - Hard run caps per invoice: `max_graph_steps = 20`, `max_hitl_rounds = 3`, `max_llm_calls = 8`, `max_llm_tokens = 50,000` (input and output of all calls), `max_tool_retries = 2` (exponential backoff on transient RPC errors).
 - Counters live in the checkpointed graph state, so resuming after HITL does not reset them. Hitting a cap stops the run without an ERP bill write and goes to `AUDIT_FINALIZE`.
 - `ModelProvider` refuses a call once `max_llm_calls` or `max_llm_tokens` is used up, before sending it. The size of an answer is known only afterwards, so a single very long document can go over the token cap once, but nothing is sent after it. An invoice normally needs about 2,000 tokens. Failed calls, self-correction retries and answers in a wrong form count too.
-- The default model is `gemini-3.5-flash-lite` with the thinking level `medium`, and `minimal` for the summary of the brief. PR 12 compares it with a stronger one.
+- The default model is `gemini-3.5-flash-lite` with the thinking level `low`, and `minimal` for the summary of the brief. `medium` got one more of the 80 golden invoices right, and had a median time of 10.7 instead of 7.1 seconds (`benchmarks/README.md`, Ablation 4). Only models that the free tier offers for a full evaluation are used: `gemini-3.5-flash-lite` allows 15 requests per minute and 500 per day, stronger models such as `gemini-helium` only 20 per day.
 - If the model gives no usable rewrite of the policy questions (Section 2, step 6), the evidence stays missing and a human decides.
 - Within one call, a rate limit or server error is tried again up to 2 times, but no attempt starts later than 20 s after the first one. A timeout (20 s for each attempt) is not tried again. A rejected key or request is a setup error and stops the program.
 - Every call is recorded with its task, model, status, tokens, latency and cost in USD.

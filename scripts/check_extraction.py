@@ -7,6 +7,7 @@ sends only what changed.
 """
 
 import argparse
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
@@ -63,8 +64,13 @@ def differences(case: Case, invoice: InvoiceSchema) -> list[str]:
     return result + [f"notes: missing {note!r}" for note in case.notes() if note not in notes]
 
 
-def check(model: str, thinking: Thinking, workers: int, timeout: int) -> None:
+def check(
+    model: str, thinking: Thinking, workers: int, timeout: int, chosen: Sequence[str]
+) -> None:
     cases = Manifest.model_validate_json((GOLDEN / "manifest.json").read_text("utf-8")).cases
+    if unknown := set(chosen) - {case.case_id for case in cases}:
+        raise SystemExit(f"unknown cases: {', '.join(sorted(unknown))}")
+    cases = [case for case in cases if not chosen or case.case_id in chosen]
 
     def read(case: Case) -> tuple[list[ModelCall], list[str]]:
         provider = GeminiProvider(model, thinking, timeout=timeout, cache_dir=CACHE)
@@ -96,16 +102,21 @@ def check(model: str, thinking: Thinking, workers: int, timeout: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     default = f"{DEFAULT_MODEL}:{DEFAULT_THINKING}"
-    parser.add_argument("model", nargs="?", default=default, help="such as gemini-helium:low")
+    parser.add_argument(
+        "model", nargs="?", default=default, help="such as gemini-3.5-flash-lite:low"
+    )
     parser.add_argument("--workers", type=int, default=3, help="invoices read at the same time")
     parser.add_argument("--timeout", type=int, default=API_TIMEOUT, help="seconds for each call")
+    parser.add_argument(
+        "--cases", nargs="+", default=[], metavar="CASE", help="only these, such as case-001"
+    )
     arguments = parser.parse_args()
     model, _, chosen = arguments.model.partition(":")
     levels: tuple[Thinking, ...] = get_args(Thinking)
     thinking = next((level for level in levels if level == chosen), None)
     if thinking is None:
         parser.error(f"the thinking level must be one of {', '.join(levels)}")
-    check(model, thinking, arguments.workers, arguments.timeout)
+    check(model, thinking, arguments.workers, arguments.timeout, arguments.cases)
 
 
 if __name__ == "__main__":

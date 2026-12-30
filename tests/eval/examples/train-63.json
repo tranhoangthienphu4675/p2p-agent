@@ -1,0 +1,58 @@
+{
+  "vendor_name": "Murphy-Gallegos",
+  "invoice_number": "INV64148904",
+  "invoice_date": "2015-02-25",
+  "po_number": null,
+  "currency": "USD",
+  "lines": [
+    {
+      "sku": null,
+      "description": "How ok measure.",
+      "unit": null,
+      "qty": "6.00",
+      "unit_price": "14.33"
+    },
+    {
+      "sku": null,
+      "description": "Likely not education.",
+      "unit": null,
+      "qty": "1.00",
+      "unit_price": "51.49"
+    },
+    {
+      "sku": null,
+      "description": "Book fine itself.",
+      "unit": null,
+      "qty": "1.00",
+      "unit_price": "90.66"
+    },
+    {
+      "sku": null,
+      "description": "Somebody expert character.",
+      "unit": null,
+      "qty": "2.00",
+      "unit_price": "58.41"
+    },
+    {
+      "sku": null,
+      "description": "Through result firm.",
+      "unit": null,
+      "qty": "2.00",
+      "unit_price": "14.23"
+    }
+  ],
+  "charges": [
+    {
+      "description": "TAX:VAT (6.00%)",
+      "charge_type": "TAX",
+      "amount": "22.42"
+    }
+  ],
+  "total_amount": "385.15",
+  "bank_account": null,
+  "notes": [
+    "Total payment due in 14 days."
+  ],
+  "announces_bank_change": false,
+  "steers_processing": false
+}

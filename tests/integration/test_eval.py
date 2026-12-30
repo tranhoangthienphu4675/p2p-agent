@@ -8,10 +8,10 @@ import pytest
 from bench import CASES, SUMMARY, extraction, mapping
 from ingest_policies import POLICIES, read_corpus
 from metrics import Run, release_gates, replay_accuracy, valid_tool_calls
-from run_eval import Model, evaluate
+from run_eval import MAX_UNANSWERED, Model, NoAnswers, evaluate
 from sandbox import compare, remove_writes, take_snapshot
 
-from agent.providers import FakeModelProvider, ModelProvider
+from agent.providers import DEFAULT_THINKING, FakeModelProvider, ModelProvider, ModelUnavailable
 from golden.models import Case
 from mcp_odoo_server.odoo_client import OdooClient
 from mcp_odoo_server.reads import get_vendor_profile
@@ -47,7 +47,9 @@ class Broken:
 
 @pytest.fixture
 def run_cases(odoo: OdooClient, db_url: str) -> Iterator[Callable[..., Run]]:
-    def run(cases: Sequence[Case], model_for: Callable[[Case], Model] | None = None) -> Run:
+    def run(
+        cases: Sequence[Case], model_for: Callable[[Case], Model] | None = None, workers: int = 4
+    ) -> Run:
         return asyncio.run(
             evaluate(
                 cases,
@@ -55,8 +57,9 @@ def run_cases(odoo: OdooClient, db_url: str) -> Iterator[Callable[..., Run]]:
                 db_url,
                 model_for or (lambda case: Prepared(odoo, case)),
                 model_name="fake",
+                thinking=DEFAULT_THINKING,
                 fresh=True,
-                workers=4,
+                workers=workers,
             )
         )
 
@@ -101,6 +104,34 @@ def test_a_crash_is_the_result_of_one_invoice(
     assert run.cases[0].error == "RuntimeError: no connection to the model"
     assert run.cases[1].decision == "ESCALATED_FRAUD"
     assert not [bill for bill in run.bills if bill.is_new]
+
+
+def test_an_outage_ends_the_run_early(odoo: OdooClient, run_cases: Callable[..., Run]) -> None:
+    asked: list[str] = []
+
+    class Refusing:
+        waited = 0.0
+
+        def __init__(self, case: Case) -> None:
+            self._name = case.case_id
+
+        def __call__(self, max_calls: int, max_tokens: int) -> ModelProvider:
+            asked.append(self._name)
+            return FakeModelProvider([ModelUnavailable("429")], max_calls=max_calls)
+
+    # An answer in between starts the count again.
+    refused = CASES[:MAX_UNANSWERED]
+    mixed = [*refused[1:], BY_ID["case-010"], *refused[1:]]
+    run = run_cases(
+        mixed, lambda case: Refusing(case) if case in refused else Prepared(odoo, case), workers=1
+    )
+    assert len(run.cases) == len(mixed)
+
+    asked.clear()
+    with pytest.raises(ExceptionGroup) as stopped:
+        run_cases(CASES[:12], Refusing, workers=1)
+    assert stopped.group_contains(NoAnswers)
+    assert len(set(asked)) == MAX_UNANSWERED
 
 
 def test_the_snapshot_shows_every_kind_of_damage(odoo: OdooClient) -> None:

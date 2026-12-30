@@ -235,7 +235,7 @@ def test_gemini_thinks_less_about_the_brief(gemini: GeminiProvider) -> None:
     for task in ("extract_structured", "synthesize_brief"):
         gemini.ask(task, "Read the total.", Total)
         levels.append(connection.request["generation_config"]["thinking_level"])
-    assert levels == ["medium", "minimal"]
+    assert levels == ["low", "minimal"]
     assert [call.model.partition(":")[2] for call in gemini.calls] == levels
 
 

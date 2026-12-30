@@ -236,12 +236,12 @@ Thinking = Literal["minimal", "low", "medium", "high"]
 # nothing, but the records keep these prices, because the cost target is about real use.
 GEMINI_PRICES = {
     "gemini-3.5-flash-lite": Price(tokens_in=Decimal("0.30"), tokens_out=Decimal("2.50")),
-    "gemini-helium": Price(tokens_in=Decimal("1.50"), tokens_out=Decimal("7.50")),
 }
 
-# Read all 10 golden invoices right. With less thinking it confused similar items more often.
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
-DEFAULT_THINKING: Thinking = "medium"
+# Almost as many right decisions as "medium", in less time (benchmarks/README.md, Ablation 4).
+# It confuses similar items more often, but code refuses those lines or a human confirms them.
+DEFAULT_THINKING: Thinking = "low"
 # Summing up a few sentences needs less: about 1 s instead of 3 to 12 s, at a tenth of the cost.
 BRIEF_THINKING: Thinking = "minimal"
 
@@ -284,8 +284,8 @@ class GeminiProvider(ModelProvider):
     def _thinking_for(self, task: Task) -> Thinking:
         return BRIEF_THINKING if task == "synthesize_brief" else self._thinking
 
-    def _send(self, request: ModelRequest) -> ModelReply:
-        content: list[Any] = []
+    def _content(self, request: ModelRequest) -> list[dict[str, Any]]:
+        content: list[dict[str, Any]] = []
         if request.data is not None:
             text = json.dumps(request.data, ensure_ascii=False)
             content.append({"type": "text", "text": text})
@@ -298,10 +298,13 @@ class GeminiProvider(ModelProvider):
                     "mime_type": mime_type,
                 }
             )
+        return content
+
+    def _send(self, request: ModelRequest) -> ModelReply:
         answer = self._create(
             model=self.model,
             system_instruction=request.instructions,
-            input=content,
+            input=self._content(request),
             response_format={
                 "type": "text",
                 "mime_type": "application/json",

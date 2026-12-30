@@ -57,6 +57,28 @@ def test_the_wait_is_known_and_not_part_of_the_latency(
     assert model.waited == waited
 
 
+def test_the_chosen_thinking_level_reaches_the_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "not a key")
+    provider = Gemini(RateLimit(0), tmp_path, "high")(8, 1000)
+    assert provider.model_for("extract_structured").endswith(":high")
+
+
+def test_new_answers_are_kept_but_not_used(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    (kept / "old.json").write_text("old")
+    monkeypatch.setattr(run_eval, "STORED_ANSWERS", kept)
+    with pytest.raises(KeyboardInterrupt), run_eval.answers_folder(None) as folder:
+        assert not list(folder.iterdir())
+        (folder / "new.json").write_text("new")
+        raise KeyboardInterrupt
+    assert sorted(path.name for path in kept.iterdir()) == ["new.json", "old.json"]
+    with run_eval.answers_folder(kept) as folder:
+        assert folder == kept
+
+
 def tools_with(*answers: dict[str, Any] | str) -> RecordedTools:
     """A server that gives these answers. A text is an error."""
     remaining = iter(answers)

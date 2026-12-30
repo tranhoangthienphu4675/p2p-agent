@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 import report
+from ablate_model import compare_runs
 from metrics import (
     Bill,
     CaseResult,
@@ -44,7 +45,7 @@ from truth import map_to_order, read_invoice
 
 from agent.extractor import mapped_lines
 from agent.matching import match_invoice
-from agent.providers import ModelCall
+from agent.providers import DEFAULT_THINKING, ModelCall
 from agent.rag import PolicyClause, PolicySearch, cite
 from golden.models import Case, Manifest
 from mcp_odoo_server.schemas import (
@@ -70,8 +71,8 @@ CALL = ModelCall(
     latency_ms=4000,
     cost_usd=Decimal("0.0025"),
 )
-ABOUT: dict[str, Any] = {"started_at": datetime(2026, 12, 29, tzinfo=UTC), "model": "fake"}
-ABOUT |= {"fresh": True, "workers": 1}
+ABOUT: dict[str, Any] = {"started_at": datetime(2026, 12, 29, tzinfo=UTC)}
+ABOUT |= {"model": "fake", "thinking": DEFAULT_THINKING, "fresh": True, "workers": 1}
 CLEAN = "case-001"
 VARIANCE = "case-005"
 SPLIT = "case-066"
@@ -718,6 +719,11 @@ def test_text_of_an_invoice_stays_text(run: Run) -> None:
         ({}, "official", "official."),
         ({"fresh": False}, "development", "not a release result. Stored answers"),
         ({"workers": 4}, "development", "not a release result. 4 invoices"),
+        (
+            {"thinking": "high"},
+            "development",
+            f"normally uses the thinking level {DEFAULT_THINKING}.",
+        ),
     ],
 )
 def test_only_an_official_run_replaces_the_official_report(
@@ -736,3 +742,19 @@ def test_only_an_official_run_replaces_the_official_report(
     assert [item.name for item in tmp_path.iterdir()] == [folder]
     stored = Report.model_validate_json((tmp_path / folder / "eval_report.json").read_text("utf-8"))
     assert len(stored.gates) == 11
+
+
+def test_two_thinking_levels_side_by_side(run: Run) -> None:
+    other = run.model_copy(deep=True, update={"thinking": "high"})
+    for result in other.cases[:7]:
+        result.error = "ToolFailure"
+    text = "\n".join(compare_runs(CASES, [run, other], POLICY))
+    assert f"| Thinking level | `{DEFAULT_THINKING}` (the workflow) | `high` |" in text
+    assert "accuracy, ≥ 92% | 100.0% (80/80) | **91.2% (73/80)** |" in text
+    assert "| P50 latency (seconds) | 5 | 5 |" in text
+
+
+def test_an_outage_is_no_result_of_a_model(run: Run) -> None:
+    result_of(run, CLEAN).calls = [CALL.model_copy(update={"status": "FAILED"})]
+    with pytest.raises(ValueError, match=f"{DEFAULT_THINKING}: no answer for case-001"):
+        compare_runs(CASES, [run], POLICY)

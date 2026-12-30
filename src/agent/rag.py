@@ -150,7 +150,7 @@ def find_evidence(
                 missing.append((rule, question))
         return missing
 
-    missing = search([(rule, _question(rule, department)) for _, rule in required if rule])
+    missing = search([(rule, question_for(rule, department)) for _, rule in required if rule])
     if missing:
         questions = rewrite([question for _, question in missing])
         rules = [rule for rule, _ in missing]
@@ -184,6 +184,18 @@ def search_clauses(
     conn: psycopg.Connection, question: str, department: Department, invoice_date: date
 ) -> list[PolicyClause]:
     """Context@5: the best clauses in force for the department on the invoice date."""
+    candidates = fuse(rank_clauses(conn, question, department, invoice_date))[:CANDIDATES]
+    if not candidates:
+        return []
+    scores = list(_rerank_model().rerank(question, [clause.content for clause in candidates]))
+    best = sorted(range(len(candidates)), key=lambda position: -scores[position])
+    return [candidates[position] for position in best[:CONTEXT_SIZE]]
+
+
+def rank_clauses(
+    conn: psycopg.Connection, question: str, department: Department, invoice_date: date
+) -> list[list[PolicyClause]]:
+    """The clauses in force, once by meaning and once by words."""
     (embedding,) = _embedding_model().query_embed(question)
     params = {
         "question": question,
@@ -193,25 +205,19 @@ def search_clauses(
         "limit": CANDIDATES,
     }
     with conn.cursor(row_factory=class_row(PolicyClause)) as cursor:
-        rankings = [
+        return [
             cursor.execute(statement, params).fetchall() for statement in (_BY_MEANING, _BY_WORDS)
         ]
-    clauses = {clause.ref: clause for ranking in rankings for clause in ranking}
-    if not clauses:
-        return []
-    refs = fuse([[clause.ref for clause in ranking] for ranking in rankings])[:CANDIDATES]
-    scores = list(_rerank_model().rerank(question, [clauses[ref].content for ref in refs]))
-    best = sorted(range(len(refs)), key=lambda position: -scores[position])
-    return [clauses[refs[position]] for position in best[:CONTEXT_SIZE]]
 
 
-def fuse(rankings: Iterable[Sequence[ClauseRef]]) -> list[ClauseRef]:
+def fuse(rankings: Sequence[Sequence[PolicyClause]]) -> list[PolicyClause]:
     """Reciprocal Rank Fusion: a clause that is high in several rankings comes first."""
+    clauses = {clause.ref: clause for ranking in rankings for clause in ranking}
     scores: defaultdict[ClauseRef, float] = defaultdict(float)
     for ranking in rankings:
-        for position, ref in enumerate(ranking, start=1):
-            scores[ref] += 1 / (RRF_K + position)
-    return sorted(scores, key=lambda ref: (-scores[ref], ref))
+        for position, clause in enumerate(ranking, start=1):
+            scores[clause.ref] += 1 / (RRF_K + position)
+    return [clauses[ref] for ref in sorted(scores, key=lambda ref: (-scores[ref], ref))]
 
 
 def cite(clause: PolicyClause) -> Citation:
@@ -238,7 +244,7 @@ def embed_clauses(texts: Sequence[str]) -> list[list[float]]:
     return [vector.tolist() for vector in model.passage_embed(texts)]
 
 
-def _question(rule: AnyRule, department: Department) -> str:
+def question_for(rule: AnyRule, department: Department) -> str:
     fee = rule.params.surcharge_type.lower() if isinstance(rule, SurchargeRule) else ""
     return _QUESTIONS[rule.rule_type].format(department=_DEPARTMENTS[department], fee=fee)
 

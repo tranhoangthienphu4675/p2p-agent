@@ -71,8 +71,9 @@ Odoo cannot delete confirmed orders and receipts, so if those change in the mani
 with `docker compose down -v`, which also deletes `agent_db`.
 
 FATURA2 is synthetic data published under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
-([source](https://zenodo.org/records/10371464)); the images here are modified. The Liberation fonts
-in `src/golden/fonts/` are under the SIL Open Font License.
+([source](https://zenodo.org/records/10371464)). The images here are modified, except the three in
+`tests/eval/examples/`. The Liberation fonts in `src/golden/fonts/` are under the SIL Open Font
+License.
 
 ## Policies
 
@@ -168,8 +169,32 @@ PYTHONPATH=scripts uv run --env-file .env python tests/eval/run_eval.py
 It needs the Docker stack with the golden data and `GEMINI_API_KEY`. It creates draft bills and
 payment holds in Odoo and removes them at the end, so nothing else should write to Odoo meanwhile.
 While developing, `--stored-answers` uses the answers in `.cache/llm` and asks Gemini only for new
-ones; that report goes to `.cache/eval/`. The command ends with an error if a gate fails.
+ones; that report goes to `.cache/eval/`. The command ends with an error if a gate fails, and early
+if the model does not answer five invoices in a row.
 `docs/05-eval-spec.md`, Section 2, defines every number.
+
+The ablations measure what single parts of the design add. `benchmarks/README.md` has the conclusions.
+The policy search takes about a minute and asks Gemini only to rewrite a few questions:
+
+```bash
+PYTHONPATH=scripts uv run --env-file .env python tests/eval/ablate_search.py
+```
+
+The other two ask Gemini 236 and about 300 times. The free tier allows 500 requests per day, and the
+day ends at midnight Pacific time. Answers are stored, so after an outage or a used up quota the same
+command goes on where it stopped:
+
+```bash
+# examples in the prompt, and self-correction
+PYTHONPATH=scripts uv run --env-file .env python tests/eval/ablate_prompt.py
+
+# thinking level of the model: one run for each level, then a table of the three reports
+for level in low medium high; do
+  PYTHONPATH=scripts uv run --env-file .env python tests/eval/run_eval.py \
+    --thinking $level --stored-answers .cache/thinking
+done
+PYTHONPATH=scripts uv run python tests/eval/ablate_model.py .cache/eval/run-<time>.json ...
+```
 
 ## Checks
 
