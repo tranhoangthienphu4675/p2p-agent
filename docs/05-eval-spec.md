@@ -79,7 +79,7 @@ The thresholds are in `docs/01-prd.md`, Section 4.
 - **Operations:** P50 latency, mean tokens per invoice, and the share of the model calls that got no answer although they were repeated. It shows how much of a bad result comes from an outage of the provider.
 
 ### 2.3 Official Run
-- **Fresh answers:** the model is asked again for every invoice. A run with stored answers is for development only, and its report says so.
+- **Fresh answers:** the model is asked again for every invoice. A run with stored answers is for development only, and its report says so. The new answers are kept in `.cache/llm`, so development after the run needs no further requests.
 - **One invoice at a time:** several at once would slow each other down and make the latency unreliable.
 - **Outage:** after 5 invoices in a row without an answer of the model, the run ends without a report. It would say nothing about the system, and every further request uses up the free quota of the day.
 - **Isolation:** the rows of `agent_db` go to a temporary schema. Bills and holds are really written to Odoo, compared with the state before the run, and removed afterwards.
@@ -96,7 +96,7 @@ To validate design choices quantitatively rather than by intuition. Each experim
    - **Examples:** 3 FATURA invoices of vendors that are not in the golden dataset, in `tests/eval/examples/`. So the model never sees an answer or a layout of the evaluation.
    - **Images:** all 80 golden images, and poor scans of two invoices of each of the 19 layouts. FATURA images are clean, so the prompts hardly differ on them. A poor scan is gray, slightly turned, blurred, noisy and strongly compressed, but still readable.
    - **Measured:** invoices without any mistake, also if the last full stop of a description does not count, line-item F1, vendor names, the two signs of fraud that the model has to notice (new bank details, text that steers the processing), corrections, tokens, cost and time.
-4. **Model Comparison:** the thinking levels `low`, `medium` (the workflow) and `high` of `gemini-3.5-flash-lite` in the full workflow, across routing accuracy, latency, and cost per invoice. More thinking makes the same model stronger, slower and more expensive. Another, stronger model is not compared: only the free tier is used, and it allows 20 requests per day for `gemini-helium`, while one run needs about 100. All levels answer the 80 cases on the same day. An invoice that the model refuses because of an outage is asked again, so the comparison shows the levels and not the outage. The latency is that of the answered calls, with the time for repeating some of them.
+4. **Model Comparison:** the thinking levels `low`, `medium` (the workflow when it was measured) and `high` of `gemini-3.5-flash-lite` in the full workflow, across routing accuracy, latency, and cost per invoice. More thinking makes the same model stronger, slower and more expensive. Another, stronger model is not compared: only the free tier is used, and it allows 20 requests per day for `gemini-helium`, while one run needs about 100. All levels answer the 80 cases on the same day. An invoice that the model refuses because of an outage is asked again, so the comparison shows the levels and not the outage. The latency is that of the answered calls, with the time for repeating some of them.
 
 *(Note: Ground-truth labels for Bucket D and tricky Bucket C cases are manually reviewed by Tech Lead so evaluation is independent of code-generation prompts.)*
 

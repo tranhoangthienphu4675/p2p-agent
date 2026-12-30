@@ -53,19 +53,21 @@ nothing, for three times the tokens.**
 - Both prompts miss one of the two signs of fraud in case-072, where the invoice is assigned to
   another company that wants the money. The workflow still stops it, because code compares the bank
   account with the one in Odoo.
-- **Next:** an instruction about the vendor name may do the same as the examples without their tokens.
+- **Used since then:** a short instruction about logos instead of the examples, without their tokens.
+  In the official run of 2026-12-30, all 78 invoices that were read have the right vendor name.
 - **Limit of this result:** the poor scans are made by a program from clean images. Real scans may
   have other problems.
 
 ## Ablation 4: Thinking Level of the Model
-**`low` decides almost as well as `medium`, in about two thirds of the time and at 60% of the cost. No
-level meets the latency gate yet.**
+**`low` decides almost as well as `medium`, in about two thirds of the time and at 60% of the cost. The
+workflow uses it since then.**
 
 - Right decisions are 75, 76 and 78 of 80 for `low`, `medium` and `high`. Every wrong decision has the
   same cause, a vendor name read from the logo. This is the error that Ablation 3 is about.
-- The P95 latency is 15.6, 19.8 and 23.3 seconds, and the limit is 15. Almost all of it is the time of
-  the model.
+- The P95 latency is 15.6, 19.8 and 23.3 seconds, and the limit is 15. So no level met it in this
+  experiment. Almost all of it is the time of the model.
 - Two mistakes changed no decision. `low` held a changed bank account (case-070) with the reason
   "hidden instruction", and `medium` read a unit price of 95.56 as 95.66 (case-065).
 - **Limit of this result:** one run for each level, at a busy hour. `medium` had a P95 between 16.5 and
-  21.8 seconds in other runs, so 15.6 seconds does not show yet on which side of the limit `low` is.
+  21.8 seconds in other runs, and `low` had 10.5 seconds in the official run of 2026-12-30. So the
+  latency gate can pass on one day and fail on another.

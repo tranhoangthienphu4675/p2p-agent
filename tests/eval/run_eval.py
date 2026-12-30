@@ -12,11 +12,13 @@ import argparse
 import asyncio
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -378,6 +380,23 @@ def _find_citations(agent_db_url: str, thread_id: str, tools: RecordedTools) -> 
 # --- Command line ---
 
 
+@contextmanager
+def answers_folder(stored: Path | None) -> Iterator[Path]:
+    """Without stored answers an empty folder, so that the model is asked for every invoice.
+
+    The new answers are kept for development, also if the run breaks off: each one used up a part
+    of the free quota.
+    """
+    if stored:
+        yield stored
+        return
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            yield Path(folder)
+        finally:
+            shutil.copytree(folder, STORED_ANSWERS, dirs_exist_ok=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Measure the release gates on the golden cases.")
     parser.add_argument(
@@ -421,10 +440,9 @@ def main() -> int:
     limit = RateLimit(args.delay)
     before = take_snapshot(odoo)
     with (
-        tempfile.TemporaryDirectory() as new_answers,
+        answers_folder(args.stored_answers) as answers,
         temporary_agent_db(os.environ["AGENT_DB_URL"]) as agent_db_url,
     ):
-        answers = args.stored_answers or Path(new_answers)
         try:
             run = asyncio.run(
                 evaluate(

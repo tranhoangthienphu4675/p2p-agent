@@ -719,7 +719,11 @@ def test_text_of_an_invoice_stays_text(run: Run) -> None:
         ({}, "official", "official."),
         ({"fresh": False}, "development", "not a release result. Stored answers"),
         ({"workers": 4}, "development", "not a release result. 4 invoices"),
-        ({"thinking": "high"}, "development", "normally uses the thinking level medium."),
+        (
+            {"thinking": "high"},
+            "development",
+            f"normally uses the thinking level {DEFAULT_THINKING}.",
+        ),
     ],
 )
 def test_only_an_official_run_replaces_the_official_report(
@@ -745,12 +749,12 @@ def test_two_thinking_levels_side_by_side(run: Run) -> None:
     for result in other.cases[:7]:
         result.error = "ToolFailure"
     text = "\n".join(compare_runs(CASES, [run, other], POLICY))
-    assert "| Thinking level | `medium` (the workflow) | `high` |" in text
+    assert f"| Thinking level | `{DEFAULT_THINKING}` (the workflow) | `high` |" in text
     assert "accuracy, ≥ 92% | 100.0% (80/80) | **91.2% (73/80)** |" in text
     assert "| P50 latency (seconds) | 5 | 5 |" in text
 
 
 def test_an_outage_is_no_result_of_a_model(run: Run) -> None:
     result_of(run, CLEAN).calls = [CALL.model_copy(update={"status": "FAILED"})]
-    with pytest.raises(ValueError, match="medium: no answer for case-001"):
+    with pytest.raises(ValueError, match=f"{DEFAULT_THINKING}: no answer for case-001"):
         compare_runs(CASES, [run], POLICY)

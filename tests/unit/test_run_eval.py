@@ -65,6 +65,20 @@ def test_the_chosen_thinking_level_reaches_the_model(
     assert provider.model_for("extract_structured").endswith(":high")
 
 
+def test_new_answers_are_kept_but_not_used(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    (kept / "old.json").write_text("old")
+    monkeypatch.setattr(run_eval, "STORED_ANSWERS", kept)
+    with pytest.raises(KeyboardInterrupt), run_eval.answers_folder(None) as folder:
+        assert not list(folder.iterdir())
+        (folder / "new.json").write_text("new")
+        raise KeyboardInterrupt
+    assert sorted(path.name for path in kept.iterdir()) == ["new.json", "old.json"]
+    with run_eval.answers_folder(kept) as folder:
+        assert folder == kept
+
+
 def tools_with(*answers: dict[str, Any] | str) -> RecordedTools:
     """A server that gives these answers. A text is an error."""
     remaining = iter(answers)

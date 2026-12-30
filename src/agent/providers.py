@@ -238,9 +238,10 @@ GEMINI_PRICES = {
     "gemini-3.5-flash-lite": Price(tokens_in=Decimal("0.30"), tokens_out=Decimal("2.50")),
 }
 
-# Read all 10 golden invoices right. With less thinking it confused similar items more often.
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
-DEFAULT_THINKING: Thinking = "medium"
+# Almost as many right decisions as "medium", in less time (benchmarks/README.md, Ablation 4).
+# It confuses similar items more often, but code refuses those lines or a human confirms them.
+DEFAULT_THINKING: Thinking = "low"
 # Summing up a few sentences needs less: about 1 s instead of 3 to 12 s, at a tenth of the cost.
 BRIEF_THINKING: Thinking = "minimal"
 

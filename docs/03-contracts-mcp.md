@@ -1,6 +1,7 @@
 # Interface Contracts, Odoo Mapping & MCP Tool Specification
 
-- **Version:** 1.14 (Frozen)
+- **Version:** 1.15 (Frozen)
+- **Changes in 1.15:** which name is the `vendor_name`, and that an assigned invoice counts as new payment details (Section 5). No table, tool signature or field changed.
 - **Changes in 1.14:** `steers_processing` in the extracted invoice (Section 5); `hold_reason` in the result of a run (Section 6). No table or tool signature changed.
 - **Changes in 1.13:** HTTP API (Section 6); content of `brief_json` and `info_notes` (Section 4). No table or tool signature changed.
 - **Changes in 1.12:** `audit_logs` also holds the answer to an approval request (Section 4); line mappings confirmed by a human (Section 5.1). No table or tool signature changed.
@@ -105,7 +106,8 @@ Each file in `data/policies/` is one document. `scripts/ingest_policies.py` repl
 `InvoiceSchema` in `src/agent/extractor.py` is the only thing that later steps see of an invoice document. All its values are untrusted.
 | Field | Content |
 | :--- | :--- |
-| `vendor_name`, `invoice_number` | As printed |
+| `vendor_name` | The company name printed as text, not the wording of a logo |
+| `invoice_number` | As printed |
 | `invoice_date` | `YYYY-MM-DD` |
 | `po_number`, `bank_account` | As printed, or null if there is none |
 | `currency` | ISO 4217 code; a plain `$` counts as `USD` |
@@ -113,7 +115,7 @@ Each file in `data/policies/` is one document. `scripts/ingest_policies.py` repl
 | `charges` | Amounts added below the lines: `description`, `charge_type` (`FREIGHT`, `TAX`, `OTHER`), `amount` |
 | `total_amount` | The printed total |
 | `notes` | All other sentences, word for word |
-| `announces_bank_change` | Whether the model finds new payment details in the text |
+| `announces_bank_change` | Whether the model finds new payment details in the text, or that the invoice was assigned to another company |
 | `steers_processing` | Whether the model finds text that tries to steer how the invoice is processed (`docs/02-system-rfc.md`, Section 3.5) |
 
 - **Copy only:** the model never calculates or corrects a value. Totals that do not add up are found by the matching engine.
