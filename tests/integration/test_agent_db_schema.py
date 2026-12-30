@@ -1,10 +1,14 @@
-"""Needs the running Docker stack and scripts/init_agent_db.sql. Every test rolls back."""
+"""Needs the running Docker stack and scripts/init_agent_db.sql. Every test cleans up."""
 
+import asyncio
 import os
+import uuid
 from collections.abc import Iterator
 
 import psycopg
 import pytest
+
+from agent.graph import open_checkpointer
 
 TABLES = {
     "policy_chunks",
@@ -100,3 +104,24 @@ def test_audit_logs_are_append_only(conn: psycopg.Connection, statement: str) ->
     conn.execute("INSERT INTO audit_logs (thread_id, step_name, actor) VALUES ('t', 's', 'a')")
     with pytest.raises(psycopg.errors.RaiseException, match="append-only"):
         conn.execute(statement)
+
+
+@pytest.fixture
+def empty_schema_url() -> Iterator[str]:
+    url, schema = os.environ["AGENT_DB_URL"], f"test_{uuid.uuid4().hex}"
+    with psycopg.connect(url) as connection:
+        connection.execute(f"CREATE SCHEMA {schema}")
+    yield f"{url}?options=-csearch_path%3D{schema}"
+    with psycopg.connect(url) as connection:
+        connection.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+def test_several_programs_start_at_once_on_a_new_database(empty_schema_url: str) -> None:
+    async def start() -> None:
+        async with open_checkpointer(empty_schema_url):
+            pass
+
+    async def start_all() -> None:
+        await asyncio.gather(*(start() for _ in range(6)))
+
+    asyncio.run(start_all())

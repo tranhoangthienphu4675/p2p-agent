@@ -551,8 +551,19 @@ async def open_checkpointer(agent_db_url: str) -> AsyncIterator[AsyncPostgresSav
     """Keeps the state of every invoice in agent_db, in tables that LangGraph creates."""
     serde = JsonPlusSerializer(allowed_msgpack_modules=_STORED_TYPES)
     async with AsyncPostgresSaver.from_conn_string(agent_db_url, serde=serde) as checkpointer:
-        await checkpointer.setup()
+        await _create_tables(checkpointer, agent_db_url)
         yield checkpointer
+
+
+async def _create_tables(checkpointer: AsyncPostgresSaver, agent_db_url: str) -> None:
+    """One program at a time, because several may start at once on a new database."""
+    async with await psycopg.AsyncConnection.connect(agent_db_url, autocommit=True) as conn:
+        # Not pg_advisory_lock: CREATE INDEX CONCURRENTLY in setup() waits for every open
+        # statement, so it would wait for the programs that wait for this lock.
+        lock = "SELECT 1 WHERE pg_try_advisory_lock(hashtextextended('checkpoint tables', 0))"
+        while await (await conn.execute(lock)).fetchone() is None:
+            await asyncio.sleep(0.05)
+        await checkpointer.setup()  # closing the connection releases the lock
 
 
 def _route(following: Node) -> Callable[[State], Node]:
