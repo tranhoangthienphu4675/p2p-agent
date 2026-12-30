@@ -1,6 +1,6 @@
 # Execution Plan & Task Roadmap (`p2p-agent` v1.0)
 
-- **Aligned Spec Versions:** PRD 1.1, RFC 1.6, contracts 1.8, threat model 1.3, eval spec 1.4
+- **Aligned Spec Versions:** PRD 1.1, RFC 1.14, contracts 1.15, threat model 1.4, eval spec 1.11
 - **Workflow:** Spec-Driven Development — 1 PR per milestone, verified by `ruff`, `mypy --strict src/`, and `pytest` before merge.
 - **Role Split:** Tech Lead (design, PR review, ground-truth audit) + Coding Agent (implementation per spec).
 
@@ -202,9 +202,9 @@
 **Target Duration:** 1 week
 
 ### PR 13: Reproducibility, Portfolio `README.md`, ADRs & Demo
-- [ ] Clean-slate reproducibility test: fresh `docker compose down -v && docker compose up -d` -> init DB -> seed -> ingest policies -> run smoke test.
-- [ ] Add `docs/adr/ADR-002.md` (RAG + Pluggable LLM API vs. Local Fine-Tuning) and `docs/adr/ADR-003.md` (Structured `policy_rules` + Deterministic Policy Evaluation).
-- [ ] Write flagship `README.md`:
+- [x] Clean-slate reproducibility test: fresh `docker compose down -v && docker compose up -d` -> init DB -> seed -> ingest policies -> run smoke test. Done on 2026-12-30 in a separate clone with `scripts/setup.sh` (311 s), followed by all integration tests.
+- [x] Add `docs/adr/ADR-002.md` (RAG + Pluggable LLM API vs. Local Fine-Tuning) and `docs/adr/ADR-003.md` (Structured `policy_rules` + Deterministic Policy Evaluation).
+- [x] Write flagship `README.md`:
   - Business problem & architectural trust boundaries (Mermaid diagrams from `02-system-rfc.md`).
   - Quickstart commands.
   - 80-case Golden Dataset benchmark table + 4 Ablation experiment results + `F1–F18` safety matrix.
