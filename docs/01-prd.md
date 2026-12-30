@@ -2,7 +2,7 @@
 
 - **Version:** 1.1 (Frozen — G0 Sign-Off)
 - **Changes in 1.1:** S3/S4 boundary made exhaustive; thresholds come from policy rules.
-- **Status:** Phases G1 to G3 completed, Phase G4 in progress
+- **Status:** `v1.0.0` released on 2026-12-30. Phases G1 to G4 are completed, except for the demo video of G4.
 - **Core ERP:** Odoo Community Edition 18.0 (Docker, XML-RPC API)
 - **Primary Datasets:** FATURA / FATURA2 (invoices) + Public Procurement Policies (adapted from Stanford Admin Guide Ch. 5.1.1 & Open University policy formats)
 
