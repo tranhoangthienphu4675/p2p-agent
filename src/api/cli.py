@@ -25,6 +25,7 @@ from agent.approvals import (
     record_info,
     record_question,
 )
+from agent.providers import MissingKey, gemini_key
 from api.service import Run, RunCrashed, Service, open_service
 
 CACHE = Path(".cache/llm")
@@ -33,7 +34,11 @@ CACHE = Path(".cache/llm")
 def main() -> None:
     args = _parse()
     try:
+        if "cache" in args:  # the commands that need the model
+            gemini_key()  # stop here instead of in the middle of a run
         args.command(args)
+    except MissingKey as problem:
+        sys.exit(str(problem))
     except Refused as refusal:
         sys.exit(f"{refusal.code}: {refusal}")
     except ValidationError as error:

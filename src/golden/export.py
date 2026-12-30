@@ -13,7 +13,7 @@ def export(dataset_dir: Path, output_dir: Path) -> int:
     """Write `<split>/<vendor>/<id>.jpg`; `<split>/<id>` is the `source` used in the manifest."""
     paths = sorted(dataset_dir.rglob("*.parquet"))
     if not paths:
-        raise FileNotFoundError(f"no parquet files under {dataset_dir}, see README.md")
+        raise FileNotFoundError(f"no parquet files under {dataset_dir}, see docs/DEVELOPMENT.md")
     count = 0
     for path in paths:
         split = path.name.partition("-")[0]

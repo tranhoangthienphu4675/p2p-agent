@@ -180,6 +180,7 @@ def test_the_command_line(
 ) -> None:
     monkeypatch.setattr(cli, "open_service", service)
     monkeypatch.setenv("AGENT_DB_URL", bench.db_url)
+    monkeypatch.setenv("GEMINI_API_KEY", "not a key")  # the answers are prepared
 
     def call(*args: str) -> str:
         """The output, or the message with which the program ends."""

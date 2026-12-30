@@ -49,7 +49,7 @@ def main() -> int:
     if failed:
         print(
             "Odoo differs from the manifest. Extra draft bills: use --reset. Confirmed orders and "
-            "receipts cannot be deleted in Odoo: recreate its database (see README.md)."
+            "receipts cannot be deleted in Odoo: recreate its database (see docs/DEVELOPMENT.md)."
         )
     return 1 if failed else 0
 

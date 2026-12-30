@@ -43,7 +43,9 @@ def load_invoice(dataset_dir: Path, source: str) -> SourceInvoice:
     split, _, invoice_id = source.partition("/")
     paths = sorted(dataset_dir.rglob(f"{split}-*.parquet"))
     if not paths:
-        raise FileNotFoundError(f"no {split}-*.parquet under {dataset_dir}, see README.md")
+        raise FileNotFoundError(
+            f"no {split}-*.parquet under {dataset_dir}, see docs/DEVELOPMENT.md"
+        )
     for path in paths:
         with pq.ParquetFile(path) as file:
             for group in range(file.num_row_groups):
