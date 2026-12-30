@@ -1,6 +1,6 @@
 [project]
 name = "p2p-agent"
-version = "0.1.0"
+version = "1.0.0"
 description = "Enterprise P2P 3-way matching and policy agent"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

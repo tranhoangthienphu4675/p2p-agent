@@ -209,4 +209,4 @@
   - Quickstart commands.
   - 80-case Golden Dataset benchmark table + 4 Ablation experiment results + `F1–F18` safety matrix.
 - [ ] Record 3-minute walkthrough video demonstrating: FATURA invoice intake -> HITL pause with cited Approval Brief -> `REQUEST_INFO` & `APPROVE` -> live Draft Vendor Bill inside Odoo Web UI -> live Prompt Injection / BEC Fraud hold.
-- [ ] Final check (`ruff`, `mypy --strict src/`, `pytest`), merge to `main`, and tag `v1.0.0`.
+- [x] Final check (`ruff`, `mypy --strict src/`, `pytest`), merge to `main`, and tag `v1.0.0`. Done on 2026-12-30: 696 unit tests and 405 integration tests pass.
