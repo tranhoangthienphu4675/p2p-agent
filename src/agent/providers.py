@@ -56,6 +56,10 @@ class InvalidOutput(ModelError):
         self.problems = problems
 
 
+class MissingKey(Exception):
+    """A mistake in the setup. Not a ModelError, because no human can decide it."""
+
+
 class ModelLimitReached(Exception):
     """The run must stop. Not a ModelError, so handling one of those cannot hide it."""
 
@@ -246,6 +250,17 @@ DEFAULT_THINKING: Thinking = "low"
 BRIEF_THINKING: Thinking = "minimal"
 
 
+def gemini_key() -> str:
+    """An empty value counts as missing: that is how .env.example leaves it."""
+    key = os.environ.get("GEMINI_API_KEY")
+    if not key:
+        raise MissingKey(
+            "GEMINI_API_KEY is not set. Get a free key at https://aistudio.google.com/apikey, "
+            "write it into .env and run the command again."
+        )
+    return key
+
+
 class GeminiProvider(ModelProvider):
     """Google AI Studio. On the free tier Google may use the content: send only sample invoices."""
 
@@ -270,7 +285,7 @@ class GeminiProvider(ModelProvider):
         self._timeout = timeout
         # The library would wait as long as the server asks for, so _send repeats the call itself.
         self._client = genai.Client(
-            api_key=os.environ["GEMINI_API_KEY"],
+            api_key=gemini_key(),
             http_options=types.HttpOptions(
                 timeout=timeout * 1000,  # in milliseconds
                 retry_options=types.HttpRetryOptions(attempts=1),
